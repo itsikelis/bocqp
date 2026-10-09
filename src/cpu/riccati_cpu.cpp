@@ -50,7 +50,7 @@ template <class T> struct Item {
 // ---------------------------------------------------------------------------
 template <class T>
 void riccati_cpu(const LqrProblem<T> &prob, const LqrSolution<T> &sol) {
-  const int n_x = prob.n_x, n_u = prob.n_u;
+  const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
   const size_t sz_xx = (size_t)n_x * n_x, sz_xu = (size_t)n_x * n_u,
                sz_uu = (size_t)n_u * n_u, sz_ux = (size_t)n_u * n_x;
 
@@ -131,7 +131,7 @@ void riccati_cpu(const LqrProblem<T> &prob, const LqrSolution<T> &sol) {
 // ---------------------------------------------------------------------------
 template <class T>
 void riccati_eq_cpu(const EqLqrProblem<T> &prob, const EqLqrSolution<T> &sol) {
-  const int n_x = prob.n_x, n_u = prob.n_u, n_h = prob.n_h, n_ext = n_u + n_h;
+  const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u, n_h = prob.n_h, n_ext = n_u + n_h;
   const size_t sz_xx = (size_t)n_x * n_x, sz_xu = (size_t)n_x * n_u,
                sz_uu = (size_t)n_u * n_u, sz_ux = (size_t)n_u * n_x;
   const size_t sz_hx = (size_t)n_h * n_x, sz_hu = (size_t)n_h * n_u;

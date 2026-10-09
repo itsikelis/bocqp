@@ -1,3 +1,41 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "diffsqp"
+version = "0.1.0"
+description = "Batched differentiable SQP optimal control (Riccati/LQR kernels)"
+requires-python = ">=3.10"
+# torch is used by the Python wrapper only; the C++ extension speaks DLPack.
+dependencies = ["torch"]
+
+[dependency-groups]
+dev = ["pytest", "numpy", "scipy"]
+
+[tool.scikit-build]
+wheel.packages = ["python/diffsqp"]
+build-dir = "build/{wheel_tag}"
+cmake.build-type = "Release"
+ninja.make-fallback = false
+
+[tool.uv]
+# Rebuild the extension whenever native sources change.
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "CMakeLists.txt" },
+  { file = "src/**/*" },
+  { file = "include/**/*" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+
 [tool.pytest.ini_options]
-pythonpath = ["python"]
+pythonpath = ["tests"]
 testpaths = ["tests"]

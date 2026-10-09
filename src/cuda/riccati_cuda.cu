@@ -20,7 +20,7 @@ struct Item {
   const T *A, *B, *b, *Q, *q, *R, *r, *S;
   T *dx, *du, *Ku, *ku, *P, *p, *mu;
   __device__ Item(const LqrProblem<T>& prob, const LqrSolution<T>& sol, size_t i) {
-    const size_t horizon = prob.horizon, (horizon - 1) = horizon - 1, n_x = prob.n_x, n_u = prob.n_u;
+    const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
     A = prob.A + i * (horizon - 1) * n_x * n_x;
     B = prob.B + i * (horizon - 1) * n_x * n_u;
     b = prob.b + i * (horizon - 1) * n_x;
@@ -62,7 +62,7 @@ template <class T>
 __global__ void riccati_kernel(LqrProblem<T> prob, LqrSolution<T> sol, T* gscratch, size_t scratch_n) {
   extern __shared__ unsigned char smem_raw[];
   const int tid = threadIdx.x, n_threads = blockDim.x;
-  const int n_x = prob.n_x, n_u = prob.n_u, n_cols = n_x + 1;
+  const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u, n_cols = n_x + 1;
   const size_t sz_xx = (size_t)n_x * n_x, sz_xu = (size_t)n_x * n_u, sz_uu = (size_t)n_u * n_u, sz_ux = (size_t)n_u * n_x;
   const size_t i = blockIdx.x;
   const Item<T> item(prob, sol, i);
@@ -153,7 +153,7 @@ template <class T>
 __global__ void riccati_eq_kernel(EqLqrProblem<T> prob, EqLqrSolution<T> sol, T* gscratch, size_t scratch_n) {
   extern __shared__ unsigned char smem_raw[];
   const int tid = threadIdx.x, n_threads = blockDim.x;
-  const int n_x = prob.n_x, n_u = prob.n_u, n_h = prob.n_h, n_ext = n_u + n_h, n_cols = n_x + 1;
+  const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u, n_h = prob.n_h, n_ext = n_u + n_h, n_cols = n_x + 1;
   const size_t sz_xx = (size_t)n_x * n_x, sz_xu = (size_t)n_x * n_u, sz_uu = (size_t)n_u * n_u, sz_ux = (size_t)n_u * n_x;
   const size_t sz_hx = (size_t)n_h * n_x, sz_hu = (size_t)n_h * n_u;
   const size_t i = blockIdx.x;
