@@ -2,40 +2,49 @@
 
 namespace diffsqp {
 
-// All arrays are contiguous, batch-major, row-major. B = batch, H = horizon.
-// Stage k = H is the terminal stage (only Q, q are used there).
+// All arrays are contiguous, batch-major, row-major.
+// Stage k = horizon is the terminal stage (only Q, q are used there).
 
-// ---- Plain (unconstrained) LQR -------------------------------------------
-template <class T>
-struct LqrProblem {
-  int B, H, nx, nu;
-  const T *A, *Bm, *b;  // [B,H,nx,nx] [B,H,nx,nu] [B,H,nx]
-  const T *Q, *q;       // [B,H+1,nx,nx] [B,H+1,nx]
-  const T *R, *r;       // [B,H,nu,nu] [B,H,nu]
-  const T *S;           // [B,H,nu,nx]
-  T gamma;              // Levenberg-Marquardt regularization on R'
+// ---- Plain (unconstrained) LQR
+template <class T> struct LqrProblem {
+  int n_batch, horizon, n_x, n_u;
+  // Dynamics
+  const T *A; // [n_batch, horizon-1, n_x, n_x]
+  const T *B; // [n_batch, horizon-1, n_x, n_u]
+  const T *b; // [n_batch, horizon-1, n_x]
+  // Cost
+  const T *Q; // [n_batch, horizon, n_x, n_x]
+  const T *q; // [n_batch ,horizon, n_x]
+  const T *R; // [n_batch, horizon-1, n_u, n_u]
+  const T *r; // [n_batch, horizon-1, n_u]
+  const T *S; // [n_batch, horizon-1, n_u, n_x]
+  // Tikhonov regularization on R'
+  T gamma;
 };
 
-template <class T>
-struct LqrSolution {
-  T *dx, *du;  // [B,H+1,nx] [B,H,nu]
-  T *Ku, *ku;  // [B,H,nu,nx] [B,H,nu]
-  T *P, *p;    // [B,H+1,nx,nx] [B,H+1,nx]
-  T *mu;       // [B,H+1,nx]
+template <class T> struct LqrSolution {
+  T *dx; // [n_batch, horizon, n_x]
+  T *du; // [n_batch, horizon-1, n_u]
+  T *Ku; // [n_batch, horizon-1, n_u, n_x]
+  T *ku; // [n_batch, horizon-1, n_u]
+  T *P;  // [n_batch, horizon, n_x,n_x]
+  T *p;  // [n_batch, horizon, n_x]
+  T *mu; // [n_batch, horizon, n_x]
 };
 
 // ---- LQR with stage state-control equality constraints C dx + D du + d = 0
-template <class T>
-struct EqLqrProblem : LqrProblem<T> {
-  int nc;               // number of constraints per stage, 1 <= nc <= nu
-  const T *C, *D, *d;   // [B,H,nc,nx] [B,H,nc,nu] [B,H,nc]
-  T eps;                // dual regularization of the extended KKT system
+template <class T> struct EqLqrProblem : LqrProblem<T> {
+  int n_h;    // number of constraints per stage, 1 <= n_h <= n_u
+  const T *C; // [n_batch, horizon-1, n_h, n_x]
+  const T *D; // [n_batch, horizon-1, n_h, n_u]
+  const T *d; // [n_batch, horizon-1, n_h]
+  T eps;      // dual regularization of the extended KKT system
 };
 
-template <class T>
-struct EqLqrSolution : LqrSolution<T> {
-  T *Knu, *knu;  // [B,H,nc,nx] [B,H,nc]
-  T *nu;         // [B,H,nc]
+template <class T> struct EqLqrSolution : LqrSolution<T> {
+  T *Knu; // [n_batch, horizon-1, n_h, n_x]
+  T *knu; // [n_batch, horizon-1, n_h]
+  T *nu;  // [n_batch, horizon-1, n_h]
 };
 
-}  // namespace diffsqp
+} // namespace diffsqp

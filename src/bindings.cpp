@@ -58,36 +58,36 @@ struct Args {
 };
 
 template <class T>
-void fill_lqr(const Args<T>& a, LqrProblem<T>& pb, LqrSolution<T>& s, int B, int H, int nx, int nu,
+void fill_lqr(const Args<T>& a, LqrProblem<T>& pb, LqrSolution<T>& s, int n_batch, int horizon, int n_x, int n_u,
               double gamma) {
-  pb.B = B; pb.H = H; pb.nx = nx; pb.nu = nu;
-  pb.A = a.i("A", {B, H, nx, nx});
-  pb.Bm = a.i("B", {B, H, nx, nu});
-  pb.b = a.i("b", {B, H, nx});
-  pb.Q = a.i("Q", {B, H + 1, nx, nx});
-  pb.q = a.i("q", {B, H + 1, nx});
-  pb.R = a.i("R", {B, H, nu, nu});
-  pb.r = a.i("r", {B, H, nu});
-  pb.S = a.i("S", {B, H, nu, nx});
+  pb.n_batch = n_batch; pb.horizon = horizon; pb.n_x = n_x; pb.n_u = n_u;
+  pb.A = a.i("A", {n_batch, horizon - 1, n_x, n_x});
+  pb.B = a.i("B", {n_batch, horizon - 1, n_x, n_u});
+  pb.b = a.i("b", {n_batch, horizon - 1, n_x});
+  pb.Q = a.i("Q", {n_batch, horizon, n_x, n_x});
+  pb.q = a.i("q", {n_batch, horizon, n_x});
+  pb.R = a.i("R", {n_batch, horizon - 1, n_u, n_u});
+  pb.r = a.i("r", {n_batch, horizon - 1, n_u});
+  pb.S = a.i("S", {n_batch, horizon - 1, n_u, n_x});
   pb.gamma = static_cast<T>(gamma);
-  s.dx = a.o("dx", {B, H + 1, nx});
-  s.du = a.o("du", {B, H, nu});
-  s.Ku = a.o("Ku", {B, H, nu, nx});
-  s.ku = a.o("ku", {B, H, nu});
-  s.P = a.o("P", {B, H + 1, nx, nx});
-  s.p = a.o("p", {B, H + 1, nx});
-  s.mu = a.o("mu", {B, H + 1, nx});
+  s.dx = a.o("dx", {n_batch, horizon, n_x});
+  s.du = a.o("du", {n_batch, horizon - 1, n_u});
+  s.Ku = a.o("Ku", {n_batch, horizon - 1, n_u, n_x});
+  s.ku = a.o("ku", {n_batch, horizon - 1, n_u});
+  s.P = a.o("P", {n_batch, horizon, n_x, n_x});
+  s.p = a.o("p", {n_batch, horizon, n_x});
+  s.mu = a.o("mu", {n_batch, horizon, n_x});
 }
 
 template <class T>
 void run(nb::dict& in, nb::dict& out, bool eq, double gamma, double eps, uintptr_t stream, bool cuda,
-         int B, int H, int nx, int nu) {
+         int n_batch, int horizon, int n_x, int n_u) {
   Args<T> a(in, out, cuda);
   void* st = reinterpret_cast<void*>(stream);
   if (!eq) {
     LqrProblem<T> pb{};
     LqrSolution<T> s{};
-    fill_lqr(a, pb, s, B, H, nx, nu, gamma);
+    fill_lqr(a, pb, s, n_batch, horizon, n_x, n_u, gamma);
     nb::gil_scoped_release release;
     if (cuda) {
 #ifdef DIFFSQP_HAVE_CUDA
@@ -99,19 +99,19 @@ void run(nb::dict& in, nb::dict& out, bool eq, double gamma, double eps, uintptr
       riccati_cpu<T>(pb, s);
     }
   } else {
-    const int nc = (int)get<In>(in, "C").shape(2);
-    if (nc < 1 || nc > nu) throw std::invalid_argument("need 1 <= nc <= nu");
+    const int n_h = (int)get<In>(in, "C").shape(2);
+    if (n_h < 1 || n_h > n_u) throw std::invalid_argument("need 1 <= n_h <= n_u");
     EqLqrProblem<T> pb{};
     EqLqrSolution<T> s{};
-    fill_lqr(a, pb, s, B, H, nx, nu, gamma);
-    pb.nc = nc;
-    pb.C = a.i("C", {B, H, nc, nx});
-    pb.D = a.i("D", {B, H, nc, nu});
-    pb.d = a.i("d", {B, H, nc});
+    fill_lqr(a, pb, s, n_batch, horizon, n_x, n_u, gamma);
+    pb.n_h = n_h;
+    pb.C = a.i("C", {n_batch, horizon - 1, n_h, n_x});
+    pb.D = a.i("D", {n_batch, horizon - 1, n_h, n_u});
+    pb.d = a.i("d", {n_batch, horizon - 1, n_h});
     pb.eps = static_cast<T>(eps);
-    s.Knu = a.o("Knu", {B, H, nc, nx});
-    s.knu = a.o("knu", {B, H, nc});
-    s.nu = a.o("nu", {B, H, nc});
+    s.Knu = a.o("Knu", {n_batch, horizon - 1, n_h, n_x});
+    s.knu = a.o("knu", {n_batch, horizon - 1, n_h});
+    s.nu = a.o("nu", {n_batch, horizon - 1, n_h});
     nb::gil_scoped_release release;
     if (cuda) {
 #ifdef DIFFSQP_HAVE_CUDA
@@ -127,13 +127,13 @@ void run(nb::dict& in, nb::dict& out, bool eq, double gamma, double eps, uintptr
 
 void dispatch(nb::dict in, nb::dict out, bool eq, double gamma, double eps, uintptr_t stream) {
   In A = get<In>(in, "A");
-  In Bm = get<In>(in, "B");
-  if (A.ndim() != 4 || Bm.ndim() != 4) throw std::invalid_argument("A and B must be 4-D");
-  const int B = (int)A.shape(0), H = (int)A.shape(1), nx = (int)A.shape(2), nu = (int)Bm.shape(3);
+  In B = get<In>(in, "B");
+  if (A.ndim() != 4 || B.ndim() != 4) throw std::invalid_argument("A and B must be 4-D");
+  const int n_batch = (int)A.shape(0), horizon = (int)A.shape(1) + 1, n_x = (int)A.shape(2), n_u = (int)B.shape(3);
   const bool cuda = A.device_type() == nb::device::cuda::value;
   if (!cuda && A.device_type() != nb::device::cpu::value) throw std::invalid_argument("unsupported device");
-  if (A.dtype() == nb::dtype<float>()) run<float>(in, out, eq, gamma, eps, stream, cuda, B, H, nx, nu);
-  else if (A.dtype() == nb::dtype<double>()) run<double>(in, out, eq, gamma, eps, stream, cuda, B, H, nx, nu);
+  if (A.dtype() == nb::dtype<float>()) run<float>(in, out, eq, gamma, eps, stream, cuda, n_batch, horizon, n_x, n_u);
+  else if (A.dtype() == nb::dtype<double>()) run<double>(in, out, eq, gamma, eps, stream, cuda, n_batch, horizon, n_x, n_u);
   else throw std::invalid_argument("dtype must be float32 or float64");
 }
 
