@@ -37,8 +37,9 @@ def assert_close(a, b, dtype, what):
 def test_matches_kkt_reference(case, dtype, gamma, device):
     n_batch, horizon, n_x, n_u, n_h = case
     prob = random_problem(n_batch, horizon, n_x, n_u, n_h, dtype=dtype, device=device, seed=sum(case))
-    out = solve(prob, gamma=gamma)
-    ref = kkt_reference(prob, gamma=gamma)  # sees exactly the (rounded) inputs the solver saw
+    eps = 1e-3 if dtype == torch.float32 else 1e-8
+    out = solve(prob, gamma=gamma, **({"eps": eps} if n_h else {}))
+    ref = kkt_reference(prob, gamma=gamma, eps=eps)  # sees exactly the (rounded) inputs the solver saw
     keys = ("dx", "du", "mu") + (("nu",) if n_h else ())
     for k in keys:
         assert_close(out[k], ref[k], dtype, k)
