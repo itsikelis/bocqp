@@ -20,7 +20,7 @@ find_package(nanobind CONFIG REQUIRED)
 find_package(OpenMP REQUIRED)
 find_package(Eigen3 3.4...5 REQUIRED NO_MODULE)
 
-nanobind_add_module(_diffsqp src/bindings.cpp src/cpu/riccati_cpu.cpp)
+nanobind_add_module(_diffsqp src/bindings.cpp src/cpu/riccati_cpu.cpp src/cpu/admm_cpu.cpp)
 target_include_directories(_diffsqp PRIVATE include)
 target_link_libraries(_diffsqp PRIVATE OpenMP::OpenMP_CXX Eigen3::Eigen)
 # Parallelism is over the batch; keep Eigen itself single-threaded.
@@ -37,7 +37,7 @@ if(DIFFSQP_ENABLE_CUDA)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
-  add_library(diffsqp_cuda STATIC src/cuda/riccati_cuda.cu)
+  add_library(diffsqp_cuda STATIC src/cuda/riccati_cuda.cu src/cuda/admm_cuda.cu)
   target_include_directories(diffsqp_cuda PUBLIC include)
   set_target_properties(diffsqp_cuda PROPERTIES POSITION_INDEPENDENT_CODE ON CUDA_STANDARD 17)
   # Static cudart so we don't clash with the libcudart torch bundles.

@@ -90,3 +90,47 @@ def kkt_reference(prob, gamma=0.0, eps=1e-8):
         out["mu"].append(torch.cat([lam0[None], lam]))
         out["nu"].append(nu_mult)
     return {k: torch.stack(v) for k, v in out.items()}
+
+
+def admm_reference(prob, cons, settings, n_iter, gamma=0.0, eps=1e-8):
+    """Dense float64 ADMM (solver_math.tex, Sec. 2) with a fixed rho, `n_iter` iterations from a
+    zero start. Each inner LQR with the augmented matrices is solved by `kkt_reference`."""
+    assert settings.rho_strategy == "fixed"
+    f = lambda t: t.detach().cpu().double()
+    P = {k: f(v) for k, v in prob.items()}
+    M, N, n, lb, ub = (f(cons[k]) for k in ("M", "N", "n", "lb", "ub"))
+    n_batch, horizon, n_x, _ = P["Q"].shape
+    n_u = P["R"].shape[2]
+    s, a = settings.sigma, settings.alpha
+
+    rho = torch.full_like(n, settings.rho0)
+    if settings.row_scaling:
+        rho[torch.isneginf(lb) & torch.isposinf(ub)] = settings.rho_min
+        rho[lb == ub] = settings.rho0 * settings.rho_eq_scale
+    Mt, Nt = M.transpose(-1, -2), N.transpose(-1, -2)
+    rM, rN = rho[..., None] * M, rho[:, :-1, :, None] * N
+    eye = lambda m: torch.eye(m, dtype=torch.float64)
+    aug = dict(P)
+    aug["Q"] = P["Q"] + Mt @ rM + s * eye(n_x)
+    aug["R"] = P["R"] + Nt @ rN + s * eye(n_u)
+    aug["S"] = P["S"] + Nt @ rM[:, :-1]
+
+    mv = lambda A, x: (A @ x[..., None]).squeeze(-1)
+    dx = torch.zeros(n_batch, horizon, n_x, dtype=torch.float64)
+    du = torch.zeros(n_batch, horizon - 1, n_u, dtype=torch.float64)
+    z = torch.zeros_like(n)
+    xi = torch.zeros_like(n)
+    for _ in range(n_iter):
+        g = xi - rho * z
+        aug["q"] = P["q"] + mv(Mt, g) - s * dx
+        aug["r"] = P["r"] + mv(Nt, g[:, :-1]) - s * du
+        sol = kkt_reference(aug, gamma=gamma, eps=eps)
+        w = mv(M, sol["dx"])
+        w[:, :-1] += mv(N, sol["du"])
+        dx = a * sol["dx"] + (1 - a) * dx
+        du = a * sol["du"] + (1 - a) * du
+        zhat = a * w + (1 - a) * z
+        z_new = torch.minimum(torch.maximum(zhat + xi / rho, lb - n), ub - n)
+        xi = xi + rho * (zhat - z_new)
+        z = z_new
+    return dict(dx=dx, du=du, z=z, ineq_mult=xi)
