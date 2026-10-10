@@ -62,10 +62,10 @@ __device__ void chol_solve(const T* L, int n, int ldl, T* X, int nrhs, int ldx) 
   __syncthreads();
 }
 
-// Solve A Y = X in place (X <- Y) by LU with partial pivoting; A is destroyed.
+// In-place LU with partial pivoting, P A = L U (unit-lower L below the diagonal, U on and
+// above). piv[j] is the row swapped with row j at step j; it may live in global memory.
 template <class T>
-__device__ void lu_solve(T* A, int n, int lda, T* X, int nrhs, int ldx) {
-  __shared__ int piv;
+__device__ void lu_factor(T* A, int n, int lda, int* piv) {
   for (int j = 0; j < n; ++j) {
     if (threadIdx.x == 0) {
       int p = j;
@@ -74,16 +74,13 @@ __device__ void lu_solve(T* A, int n, int lda, T* X, int nrhs, int ldx) {
         const T v = fabs(A[i * lda + j]);
         if (v > best) { best = v; p = i; }
       }
-      piv = p;
+      piv[j] = p;
     }
     __syncthreads();
-    const int p = piv;
+    const int p = piv[j];
     if (p != j) {
       for (int c = threadIdx.x; c < n; c += blockDim.x) {
         const T t = A[j * lda + c]; A[j * lda + c] = A[p * lda + c]; A[p * lda + c] = t;
-      }
-      for (int c = threadIdx.x; c < nrhs; c += blockDim.x) {
-        const T t = X[j * ldx + c]; X[j * ldx + c] = X[p * ldx + c]; X[p * ldx + c] = t;
       }
     }
     __syncthreads();
@@ -95,13 +92,23 @@ __device__ void lu_solve(T* A, int n, int lda, T* X, int nrhs, int ldx) {
       const int i = j + 1 + idx / rem, c = j + 1 + idx % rem;
       A[i * lda + c] -= A[i * lda + j] * A[j * lda + c];
     }
-    for (int idx = threadIdx.x; idx < rem * nrhs; idx += blockDim.x) {
-      const int i = j + 1 + idx / nrhs, c = idx % nrhs;
-      X[i * ldx + c] -= A[i * lda + j] * X[j * ldx + c];
-    }
     __syncthreads();
   }
+}
+
+// X (n x nrhs) <- A^{-1} X using the factor and pivots from lu_factor.
+template <class T>
+__device__ void lu_solve_factored(const T* A, const int* piv, int n, int lda, T* X, int nrhs, int ldx) {
   for (int col = threadIdx.x; col < nrhs; col += blockDim.x) {
+    for (int j = 0; j < n; ++j) {
+      const int p = piv[j];
+      if (p != j) { const T t = X[j * ldx + col]; X[j * ldx + col] = X[p * ldx + col]; X[p * ldx + col] = t; }
+    }
+    for (int i = 1; i < n; ++i) {
+      T s = X[i * ldx + col];
+      for (int j = 0; j < i; ++j) s -= A[i * lda + j] * X[j * ldx + col];
+      X[i * ldx + col] = s;
+    }
     for (int i = n - 1; i >= 0; --i) {
       T s = X[i * ldx + col];
       for (int j = i + 1; j < n; ++j) s -= A[i * lda + j] * X[j * ldx + col];
@@ -109,6 +116,22 @@ __device__ void lu_solve(T* A, int n, int lda, T* X, int nrhs, int ldx) {
     }
   }
   __syncthreads();
+}
+
+// Max of v over the block; every thread gets the result. blockDim.x must be a multiple of 32.
+template <class T>
+__device__ T block_max(T v) {
+  __shared__ T warp_max[32];
+  for (int o = 16; o > 0; o >>= 1) {
+    const T other = __shfl_xor_sync(0xffffffffu, v, o);
+    v = other > v ? other : v;
+  }
+  __syncthreads();  // warp_max may still be read by a previous call
+  if ((threadIdx.x & 31) == 0) warp_max[threadIdx.x >> 5] = v;
+  __syncthreads();
+  T r = warp_max[0];
+  for (int w = 1; w < (int)(blockDim.x >> 5); ++w) r = warp_max[w] > r ? warp_max[w] : r;
+  return r;
 }
 
 }  // namespace cuda_la
