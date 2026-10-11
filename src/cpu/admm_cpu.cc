@@ -5,6 +5,7 @@
 
 #include "cpu/qp_item.h"
 #include "diffsqp/admm.h"
+#include "eq_check.h"
 
 namespace diffsqp {
 namespace cpu_detail {
@@ -125,10 +126,11 @@ void AdmmFinalize(const IneqItem<T>& c, int n_rows, const AdmmSettings<T>& s,
     }
 }
 
-template <class T, bool has_eq, class Prob, class Sol>
-void Run(const Prob& prob, const InequalityConstraints<T>& cons,
-         const AdmmSettings<T>& s, const Sol& sol, const QpSolution<T>& qp,
-         const AdmmState<T>& st, int n_h) {
+template <class T, bool has_eq>
+void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
+         const AdmmSettings<T>& s, const LqrSolution<T>& sol,
+         const QpSolution<T>& qp, const AdmmState<T>& st) {
+    const int n_h = has_eq ? prob.n_h : 0;
     const size_t nb = prob.n_batch, H = prob.horizon, n_x = prob.n_x,
                  n_u = prob.n_u, n_c = cons.n_c;
     // Batch-level augmented cost so that Item<T> on MakeAugProblem() indexes it
@@ -138,7 +140,7 @@ void Run(const Prob& prob, const InequalityConstraints<T>& cons,
         Sc(nb * (H - 1) * n_u * n_x);
     const AugBuffers<T> aug_all{Qc.data(), qc.data(), Rc.data(), rc.data(),
                                 Sc.data()};
-    const Prob aug_prob = MakeAugProblem(prob, aug_all);
+    const LqrProblem<T> aug_prob = MakeAugProblem(prob, aug_all);
 
 #pragma omp parallel
     {
@@ -239,26 +241,26 @@ template <class T>
 void AdmmCpu(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
              const AdmmSettings<T>& s, const LqrSolution<T>& sol,
              const QpSolution<T>& qp, const AdmmState<T>& st) {
-    cpu_detail::Run<T, false>(prob, cons, s, sol, qp, st, 0);
+    cpu_detail::Run<T, false>(prob, cons, s, sol, qp, st);
 }
 
 template <class T>
-void AdmmEqCpu(const EqLqrProblem<T>& prob,
-               const InequalityConstraints<T>& cons, const AdmmSettings<T>& s,
-               const EqLqrSolution<T>& sol, const QpSolution<T>& qp,
-               const AdmmState<T>& st) {
-    cpu_detail::Run<T, true>(prob, cons, s, sol, qp, st, prob.n_h);
+void AdmmEqCpu(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
+               const AdmmSettings<T>& s, const LqrSolution<T>& sol,
+               const QpSolution<T>& qp, const AdmmState<T>& st) {
+    CheckEq(prob, sol);
+    cpu_detail::Run<T, true>(prob, cons, s, sol, qp, st);
 }
 
-#define DIFFSQP_INST(T)                                                        \
-    template void AdmmCpu<T>(const LqrProblem<T>&,                             \
-                             const InequalityConstraints<T>&,                  \
-                             const AdmmSettings<T>&, const LqrSolution<T>&,    \
-                             const QpSolution<T>&, const AdmmState<T>&);       \
-    template void AdmmEqCpu<T>(                                                \
-        const EqLqrProblem<T>&, const InequalityConstraints<T>&,               \
-        const AdmmSettings<T>&, const EqLqrSolution<T>&, const QpSolution<T>&, \
-        const AdmmState<T>&);
+#define DIFFSQP_INST(T)                                                       \
+    template void AdmmCpu<T>(const LqrProblem<T>&,                            \
+                             const InequalityConstraints<T>&,                 \
+                             const AdmmSettings<T>&, const LqrSolution<T>&,   \
+                             const QpSolution<T>&, const AdmmState<T>&);      \
+    template void AdmmEqCpu<T>(const LqrProblem<T>&,                          \
+                               const InequalityConstraints<T>&,               \
+                               const AdmmSettings<T>&, const LqrSolution<T>&, \
+                               const QpSolution<T>&, const AdmmState<T>&);
 DIFFSQP_INST(float)
 DIFFSQP_INST(double)
 #undef DIFFSQP_INST

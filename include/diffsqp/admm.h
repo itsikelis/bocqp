@@ -7,8 +7,9 @@ namespace diffsqp {
 
 // Batched ADMM for the inequality-constrained LQR (solver_math.tex, Sec. 2).
 // Each iteration solves the LQR with the augmented matrices (Q_c, q_c, R_c,
-// r_c, S_c) using the Riccati recursion; the *_eq_* variants use the
-// equality-constrained recursion for C, D, d.
+// r_c, S_c) using the Riccati recursion; the *Eq* variants use the
+// equality-constrained recursion for C, D, d (same requirements as
+// RiccatiEq*).
 
 enum class RhoStrategy : int { kFixed = 0, kResidualBalancing = 1, kOsqp = 2 };
 
@@ -57,8 +58,8 @@ void AdmmCpu(const LqrProblem<T>&, const InequalityConstraints<T>&,
              const AdmmSettings<T>&, const LqrSolution<T>&,
              const QpSolution<T>&, const AdmmState<T>&);
 template <class T>
-void AdmmEqCpu(const EqLqrProblem<T>&, const InequalityConstraints<T>&,
-               const AdmmSettings<T>&, const EqLqrSolution<T>&,
+void AdmmEqCpu(const LqrProblem<T>&, const InequalityConstraints<T>&,
+               const AdmmSettings<T>&, const LqrSolution<T>&,
                const QpSolution<T>&, const AdmmState<T>&);
 
 #ifdef DIFFSQP_HAVE_CUDA
@@ -68,8 +69,8 @@ void AdmmCuda(const LqrProblem<T>&, const InequalityConstraints<T>&,
               const AdmmSettings<T>&, const LqrSolution<T>&,
               const QpSolution<T>&, const AdmmState<T>&, void* stream);
 template <class T>
-void AdmmEqCuda(const EqLqrProblem<T>&, const InequalityConstraints<T>&,
-                const AdmmSettings<T>&, const EqLqrSolution<T>&,
+void AdmmEqCuda(const LqrProblem<T>&, const InequalityConstraints<T>&,
+                const AdmmSettings<T>&, const LqrSolution<T>&,
                 const QpSolution<T>&, const AdmmState<T>&, void* stream);
 #endif
 

@@ -11,7 +11,6 @@ has_cuda = _diffsqp.has_cuda
 
 __all__ = [
     "riccati_solve",
-    "riccati_solve_eq",
     "qp_solve",
     "admm_solve",
     "AdmmSettings",
@@ -42,8 +41,31 @@ def _prepare(A, B, b, Q, q, R, r, S, extra):
     return ins, outs, stream, (n_batch, horizon, n_x, n_u)
 
 
-def riccati_solve(A, B, b, Q, q, R, r, S, gamma=0.0):
-    """Typical batched Riccati recursion for an unconstrained LQR (Cholesky on R').
+def _eq_extra(C, D, d):
+    """Returns the C, D, d inputs to add (empty when there are no equalities)."""
+    if (C is None) != (D is None) or (C is None) != (d is None):
+        raise ValueError("pass all of C, D, d or none of them")
+    return {} if C is None else dict(C=C, D=D, d=d)
+
+
+def _add_eq_outputs(outs, A, C, dims, nu=None):
+    n_batch, horizon, n_x, _ = dims
+    n_h = C.shape[2]
+    outs.update(
+        Knu=A.new_empty(n_batch, horizon - 1, n_h, n_x),
+        knu=A.new_empty(n_batch, horizon - 1, n_h),
+        nu=A.new_empty(n_batch, horizon - 1, n_h) if nu is None else nu,
+    )
+
+
+def riccati_solve(
+    A, B, b, Q, q, R, r, S, C=None, D=None, d=None, *, gamma=0.0, eps=1e-8
+):
+    """Batched Riccati recursion for an LQR, optionally with stage equality
+    constraints C dx + D du + d = 0.
+
+    Without C, D, d this is the typical recursion (Cholesky on R'); with them it
+    solves the extended KKT system [R' D^T; D -eps I] (LU) at every stage.
 
     Args:
         A: Dynamics state matrices, [n_batch, horizon-1, n_x, n_x].
@@ -54,50 +76,23 @@ def riccati_solve(A, B, b, Q, q, R, r, S, gamma=0.0):
         R: Control cost Hessians, [n_batch, horizon-1, n_u, n_u].
         r: Control cost gradients, [n_batch, horizon-1, n_u].
         S: Cross cost terms, [n_batch, horizon-1, n_u, n_x].
+        C: Optional constraint state matrices, [n_batch, horizon-1, n_h, n_x],
+            with 1 <= n_h <= n_u.
+        D: Optional constraint control matrices, [n_batch, horizon-1, n_h, n_u].
+        d: Optional constraint offsets, [n_batch, horizon-1, n_h].
         gamma: Tikhonov regularization added to R'.
+        eps: Dual regularization of the extended KKT system (only with C, D, d).
 
     Returns:
-        A dict with dx [n_batch, horizon, n_x], du, Ku, ku, P, p and mu.
+        A dict with dx [n_batch, horizon, n_x], du, Ku, ku, P, p and mu; with
+        C, D, d also Knu [n_batch, horizon-1, n_h, n_x], knu [n_batch,
+        horizon-1, n_h] and nu [n_batch, horizon-1, n_h].
     """
-    ins, outs, stream, _ = _prepare(A, B, b, Q, q, R, r, S, {})
-    _diffsqp.riccati(ins, outs, gamma, stream)
-    return outs
-
-
-def riccati_solve_eq(A, B, b, Q, q, R, r, S, C, D, d, gamma=0.0, eps=1e-8):
-    """Batched Riccati recursion with stage equality constraints C dx + D du + d = 0.
-
-    Solves the extended KKT system [R' D^T; D -eps I] (LU) at every stage.
-
-    Args:
-        A: See `riccati_solve`.
-        B: See `riccati_solve`.
-        b: See `riccati_solve`.
-        Q: See `riccati_solve`.
-        q: See `riccati_solve`.
-        R: See `riccati_solve`.
-        r: See `riccati_solve`.
-        S: See `riccati_solve`.
-        C: Constraint state matrices, [n_batch, horizon-1, n_h, n_x], with 1 <= n_h <= n_u.
-        D: Constraint control matrices, [n_batch, horizon-1, n_h, n_u].
-        d: Constraint offsets, [n_batch, horizon-1, n_h].
-        gamma: Tikhonov regularization added to R'.
-        eps: Dual regularization of the extended KKT system.
-
-    Returns:
-        The `riccati_solve` outputs plus Knu [n_batch, horizon-1, n_h, n_x],
-        knu [n_batch, horizon-1, n_h] and nu [n_batch, horizon-1, n_h].
-    """
-    ins, outs, stream, (n_batch, horizon, n_x, n_u) = _prepare(
-        A, B, b, Q, q, R, r, S, dict(C=C, D=D, d=d)
-    )
-    n_h = C.shape[2]
-    outs.update(
-        Knu=A.new_empty(n_batch, horizon - 1, n_h, n_x),
-        knu=A.new_empty(n_batch, horizon - 1, n_h),
-        nu=A.new_empty(n_batch, horizon - 1, n_h),
-    )
-    _diffsqp.riccati_eq(ins, outs, gamma, eps, stream)
+    extra = _eq_extra(C, D, d)
+    ins, outs, stream, dims = _prepare(A, B, b, Q, q, R, r, S, extra)
+    if extra:
+        _add_eq_outputs(outs, A, C, dims)
+    _diffsqp.riccati(ins, outs, gamma, eps, stream)
     return outs
 
 
@@ -160,20 +155,14 @@ _SETTINGS = {"admm": AdmmSettings}
 
 
 def _prepare_qp(A, B, b, Q, q, R, r, S, M, N, n, lb, ub, C, D, d, warm_start):
-    eq = C is not None
-    if eq != (D is not None) or eq != (d is not None):
-        raise ValueError("pass all of C, D, d or none of them")
-    extra = dict(M=M, N=N, n=n, lb=lb, ub=ub)
-    if eq:
-        extra.update(C=C, D=D, d=d)
-    ins, outs, stream, (n_batch, horizon, n_x, n_u) = _prepare(
-        A, B, b, Q, q, R, r, S, extra
-    )
+    eq_extra = _eq_extra(C, D, d)
+    eq = bool(eq_extra)
+    extra = dict(M=M, N=N, n=n, lb=lb, ub=ub, **eq_extra)
+    ins, outs, stream, dims = _prepare(A, B, b, Q, q, R, r, S, extra)
+    n_batch, horizon, n_x, n_u = dims
     if (lb > ub).any():
         raise ValueError("lb must be <= ub")
     n_c = M.shape[2]
-    if eq:
-        n_h = C.shape[2]
     ws = warm_start or {}
 
     def init(key, src, shape):
@@ -184,11 +173,8 @@ def _prepare_qp(A, B, b, Q, q, R, r, S, M, N, n, lb, ub, C, D, d, warm_start):
         )
 
     if eq:
-        outs.update(
-            Knu=A.new_empty(n_batch, horizon - 1, n_h, n_x),
-            knu=A.new_empty(n_batch, horizon - 1, n_h),
-            nu=init("nu", ws, (n_batch, horizon - 1, n_h)),
-        )
+        nu = init("nu", ws, (n_batch, horizon - 1, C.shape[2]))
+        _add_eq_outputs(outs, A, C, dims, nu)
     ws_state = ws.get("state", {})
     outs.update(
         ineq_mult=init("ineq_mult", ws, (n_batch, horizon, n_c)),
@@ -252,7 +238,7 @@ def qp_solve(
         n: Inequality offsets, [n_batch, horizon, n_c].
         lb: Lower bounds, [n_batch, horizon, n_c]; -inf is allowed.
         ub: Upper bounds, [n_batch, horizon, n_c]; +inf is allowed.
-        C: Optional equality constraints (see `riccati_solve_eq`). If C, D, d
+        C: Optional equality constraints (see `riccati_solve`). If C, D, d
             are given, the inner LQR is the equality-constrained recursion.
         D: See C.
         d: See C.

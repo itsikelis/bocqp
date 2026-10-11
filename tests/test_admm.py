@@ -167,7 +167,7 @@ def test_inactive_bounds_equal_unconstrained(n_h, device):
     out = diffsqp.admm_solve(
         **prob, **cons, settings=diffsqp.AdmmSettings(**TIGHT)
     )
-    ref = (diffsqp.riccati_solve_eq if n_h else diffsqp.riccati_solve)(**prob)
+    ref = diffsqp.riccati_solve(**prob)
     assert (out["status"] == diffsqp.QpStatus.SOLVED).all()
     assert (out["active"] == 0).all() and (out["ineq_mult"] == 0).all()
     for k in ("dx", "du", "mu"):
@@ -185,7 +185,7 @@ def test_equality_rows_equal_riccati_eq(device):
         cons["M"][:, :-1].contiguous(),
         (cons["n"] - cons["lb"])[:, :-1].contiguous(),
     )
-    ref = diffsqp.riccati_solve_eq(**prob, C=C, D=cons["N"], d=d, eps=1e-12)
+    ref = diffsqp.riccati_solve(**prob, C=C, D=cons["N"], d=d, eps=1e-12)
     assert (out["status"] == diffsqp.QpStatus.SOLVED).all()
     for k in ("dx", "du"):
         assert scaled_err(out[k], ref[k]) < 1e-6, k

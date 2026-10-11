@@ -16,8 +16,6 @@ using diffsqp::AdmmCpu;
 using diffsqp::AdmmEqCpu;
 using diffsqp::AdmmSettings;
 using diffsqp::AdmmState;
-using diffsqp::EqLqrProblem;
-using diffsqp::EqLqrSolution;
 using diffsqp::InequalityConstraints;
 using diffsqp::LqrMode;
 using diffsqp::LqrProblem;
@@ -119,51 +117,48 @@ void FillLqr(const Args<T>& a, LqrProblem<T>& pb, LqrSolution<T>& s,
     s.mu = a.Output("mu", {n_batch, horizon, n_x});
 }
 
+// Equality-constraint inputs C, D, d and outputs Knu, knu, nu.
 template <class T>
-void Run(nb::dict& in, nb::dict& out, bool eq, double gamma, double eps,
+void FillEq(const Args<T>& a, LqrProblem<T>& pb, LqrSolution<T>& s, int n_batch,
+            int horizon, int n_x, int n_u, double eps) {
+    const int n_h = static_cast<int>(Get<In>(a.in, "C").shape(2));
+    if (n_h < 1 || n_h > n_u)
+        throw std::invalid_argument("need 1 <= n_h <= n_u");
+    pb.n_h = n_h;
+    pb.C = a.Input("C", {n_batch, horizon - 1, n_h, n_x});
+    pb.D = a.Input("D", {n_batch, horizon - 1, n_h, n_u});
+    pb.d = a.Input("d", {n_batch, horizon - 1, n_h});
+    pb.eps = static_cast<T>(eps);
+    s.Knu = a.Output("Knu", {n_batch, horizon - 1, n_h, n_x});
+    s.knu = a.Output("knu", {n_batch, horizon - 1, n_h});
+    s.nu = a.Output("nu", {n_batch, horizon - 1, n_h});
+}
+
+template <class T>
+void Run(nb::dict& in, nb::dict& out, double gamma, double eps,
          uintptr_t stream, bool cuda, int n_batch, int horizon, int n_x,
          int n_u) {
     Args<T> a(in, out, cuda);
     void* st = reinterpret_cast<void*>(stream);
-    if (!eq) {
-        LqrProblem<T> pb{};
-        LqrSolution<T> s{};
-        FillLqr(a, pb, s, n_batch, horizon, n_x, n_u, gamma);
-        nb::gil_scoped_release release;
-        if (cuda) {
+    const bool eq = in.contains("C");
+    LqrProblem<T> pb{};
+    LqrSolution<T> s{};
+    FillLqr(a, pb, s, n_batch, horizon, n_x, n_u, gamma);
+    if (eq) FillEq(a, pb, s, n_batch, horizon, n_x, n_u, eps);
+    nb::gil_scoped_release release;
+    if (cuda) {
 #ifdef DIFFSQP_HAVE_CUDA
+        if (eq)
+            RiccatiEqCuda<T>(pb, s, st);
+        else
             RiccatiCuda<T>(pb, s, st);
 #else
-            throw std::runtime_error("diffsqp was built without CUDA support");
+        throw std::runtime_error("diffsqp was built without CUDA support");
 #endif
-        } else {
-            RiccatiCpu<T>(pb, s);
-        }
+    } else if (eq) {
+        RiccatiEqCpu<T>(pb, s);
     } else {
-        const int n_h = static_cast<int>(Get<In>(in, "C").shape(2));
-        if (n_h < 1 || n_h > n_u)
-            throw std::invalid_argument("need 1 <= n_h <= n_u");
-        EqLqrProblem<T> pb{};
-        EqLqrSolution<T> s{};
-        FillLqr(a, pb, s, n_batch, horizon, n_x, n_u, gamma);
-        pb.n_h = n_h;
-        pb.C = a.Input("C", {n_batch, horizon - 1, n_h, n_x});
-        pb.D = a.Input("D", {n_batch, horizon - 1, n_h, n_u});
-        pb.d = a.Input("d", {n_batch, horizon - 1, n_h});
-        pb.eps = static_cast<T>(eps);
-        s.Knu = a.Output("Knu", {n_batch, horizon - 1, n_h, n_x});
-        s.knu = a.Output("knu", {n_batch, horizon - 1, n_h});
-        s.nu = a.Output("nu", {n_batch, horizon - 1, n_h});
-        nb::gil_scoped_release release;
-        if (cuda) {
-#ifdef DIFFSQP_HAVE_CUDA
-            RiccatiEqCuda<T>(pb, s, st);
-#else
-            throw std::runtime_error("diffsqp was built without CUDA support");
-#endif
-        } else {
-            RiccatiEqCpu<T>(pb, s);
-        }
+        RiccatiCpu<T>(pb, s);
     }
 }
 
@@ -191,15 +186,15 @@ Dims DimsOf(nb::dict& in) {
             A.dtype() == nb::dtype<float>()};
 }
 
-void Dispatch(nb::dict in, nb::dict out, bool eq, double gamma, double eps,
+void Dispatch(nb::dict in, nb::dict out, double gamma, double eps,
               uintptr_t stream) {
     const Dims g = DimsOf(in);
     if (g.f32)
-        Run<float>(in, out, eq, gamma, eps, stream, g.cuda, g.n_batch,
-                   g.horizon, g.n_x, g.n_u);
+        Run<float>(in, out, gamma, eps, stream, g.cuda, g.n_batch, g.horizon,
+                   g.n_x, g.n_u);
     else
-        Run<double>(in, out, eq, gamma, eps, stream, g.cuda, g.n_batch,
-                    g.horizon, g.n_x, g.n_u);
+        Run<double>(in, out, gamma, eps, stream, g.cuda, g.n_batch, g.horizon,
+                    g.n_x, g.n_u);
 }
 
 // ---- ADMM
@@ -304,45 +299,25 @@ void RunAdmm(nb::dict& in, nb::dict& out, nb::dict& state, nb::dict& settings,
     st.rho = sa.Output("rho", {n_batch, horizon, cons.n_c});
     st.rho_bar = sa.Output("rho_bar", {n_batch});
 
-    if (!in.contains("C")) {
-        LqrProblem<T> pb{};
-        LqrSolution<T> sol{};
-        FillLqr(a, pb, sol, n_batch, horizon, n_x, n_u, gamma);
-        nb::gil_scoped_release release;
-        if (g.cuda) {
+    const bool eq = in.contains("C");
+    LqrProblem<T> pb{};
+    LqrSolution<T> sol{};
+    FillLqr(a, pb, sol, n_batch, horizon, n_x, n_u, gamma);
+    if (eq) FillEq(a, pb, sol, n_batch, horizon, n_x, n_u, eps);
+    nb::gil_scoped_release release;
+    if (g.cuda) {
 #ifdef DIFFSQP_HAVE_CUDA
+        if (eq)
+            AdmmEqCuda<T>(pb, cons, s, sol, qp, st, st_ptr);
+        else
             AdmmCuda<T>(pb, cons, s, sol, qp, st, st_ptr);
 #else
-            throw std::runtime_error("diffsqp was built without CUDA support");
+        throw std::runtime_error("diffsqp was built without CUDA support");
 #endif
-        } else {
-            AdmmCpu<T>(pb, cons, s, sol, qp, st);
-        }
+    } else if (eq) {
+        AdmmEqCpu<T>(pb, cons, s, sol, qp, st);
     } else {
-        const int n_h = static_cast<int>(Get<In>(in, "C").shape(2));
-        if (n_h < 1 || n_h > n_u)
-            throw std::invalid_argument("need 1 <= n_h <= n_u");
-        EqLqrProblem<T> pb{};
-        EqLqrSolution<T> sol{};
-        FillLqr(a, pb, sol, n_batch, horizon, n_x, n_u, gamma);
-        pb.n_h = n_h;
-        pb.C = a.Input("C", {n_batch, horizon - 1, n_h, n_x});
-        pb.D = a.Input("D", {n_batch, horizon - 1, n_h, n_u});
-        pb.d = a.Input("d", {n_batch, horizon - 1, n_h});
-        pb.eps = static_cast<T>(eps);
-        sol.Knu = a.Output("Knu", {n_batch, horizon - 1, n_h, n_x});
-        sol.knu = a.Output("knu", {n_batch, horizon - 1, n_h});
-        sol.nu = a.Output("nu", {n_batch, horizon - 1, n_h});
-        nb::gil_scoped_release release;
-        if (g.cuda) {
-#ifdef DIFFSQP_HAVE_CUDA
-            AdmmEqCuda<T>(pb, cons, s, sol, qp, st, st_ptr);
-#else
-            throw std::runtime_error("diffsqp was built without CUDA support");
-#endif
-        } else {
-            AdmmEqCpu<T>(pb, cons, s, sol, qp, st);
-        }
+        AdmmCpu<T>(pb, cons, s, sol, qp, st);
     }
 }
 
@@ -361,21 +336,13 @@ NB_MODULE(_diffsqp, m) {
     m.doc() =
         "Batched Riccati / LQR / ADMM kernels (CPU: Eigen+OpenMP, GPU: CUDA); "
         "arrays passed via DLPack.";
-    // Typical Riccati recursion: inputs A,B,b,Q,q,R,r,S; outputs
-    // dx,du,Ku,ku,P,p,mu.
+    // Riccati recursion: inputs A,B,b,Q,q,R,r,S; outputs dx,du,Ku,ku,P,p,mu.
+    // Equality-constrained recursion iff inputs also contain C,D,d (then
+    // outputs also Knu,knu,nu).
     m.def(
         "riccati",
-        [](nb::dict in, nb::dict out, double gamma, uintptr_t stream) {
-            Dispatch(in, out, false, gamma, 0.0, stream);
-        },
-        nb::arg("inputs"), nb::arg("outputs"), nb::arg("gamma") = 0.0,
-        nb::arg("stream") = 0);
-    // Equality-constrained recursion: additionally inputs C,D,d; outputs
-    // Knu,knu,nu.
-    m.def(
-        "riccati_eq",
         [](nb::dict in, nb::dict out, double gamma, double eps,
-           uintptr_t stream) { Dispatch(in, out, true, gamma, eps, stream); },
+           uintptr_t stream) { Dispatch(in, out, gamma, eps, stream); },
         nb::arg("inputs"), nb::arg("outputs"), nb::arg("gamma") = 0.0,
         nb::arg("eps") = 1e-8, nb::arg("stream") = 0);
     // ADMM for lb <= M dx + N du + n <= ub on top of the Riccati recursion

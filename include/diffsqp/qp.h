@@ -29,7 +29,7 @@ enum class QpStatus : int32_t {
 };
 
 // Inequality part of the QP result; the primal / dynamics outputs
-// (dx, du, mu, nu) are in the LqrSolution / EqLqrSolution passed alongside.
+// (dx, du, mu, nu) are in the LqrSolution passed alongside.
 template <class T>
 struct QpSolution {
     T* ineq_mult;    // [n_batch, horizon, n_c] signed multiplier (> 0 pushes on

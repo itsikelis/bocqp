@@ -43,11 +43,10 @@ struct AugBuffers {
 
 // Copy of `prob` whose cost pointers point at the (batch-level) augmented
 // buffers, so the Riccati item functions solve the augmented LQR unchanged.
-// Works for LqrProblem and EqLqrProblem.
-template <class Prob, class T>
-__host__ __device__ Prob MakeAugProblem(const Prob& prob,
-                                        const AugBuffers<T>& aug) {
-    Prob a = prob;
+template <class T>
+__host__ __device__ LqrProblem<T> MakeAugProblem(const LqrProblem<T>& prob,
+                                                 const AugBuffers<T>& aug) {
+    LqrProblem<T> a = prob;
     a.Q = aug.Qc;
     a.q = aug.qc;
     a.R = aug.Rc;

@@ -45,9 +45,10 @@ struct AugBuffers {
 
 // Copy of `prob` whose cost pointers point at the (batch-level) augmented
 // buffers.
-template <class Prob, class T>
-Prob MakeAugProblem(const Prob& prob, const AugBuffers<T>& aug) {
-    Prob a = prob;
+template <class T>
+LqrProblem<T> MakeAugProblem(const LqrProblem<T>& prob,
+                             const AugBuffers<T>& aug) {
+    LqrProblem<T> a = prob;
     a.Q = aug.Qc;
     a.q = aug.qc;
     a.R = aug.Rc;

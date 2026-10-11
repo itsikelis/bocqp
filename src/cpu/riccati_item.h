@@ -68,7 +68,7 @@ struct EqItem {
     const T *C = nullptr, *D = nullptr, *d = nullptr;
     T *Knu = nullptr, *knu = nullptr, *nu = nullptr;
     EqItem() = default;
-    EqItem(const EqLqrProblem<T>& prob, const EqLqrSolution<T>& sol, size_t i) {
+    EqItem(const LqrProblem<T>& prob, const LqrSolution<T>& sol, size_t i) {
         const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
         n_h = prob.n_h;
         eps = prob.eps;

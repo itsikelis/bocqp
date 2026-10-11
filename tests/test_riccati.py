@@ -23,13 +23,6 @@ CASES = [
 ]
 
 
-def solve(prob, **kw):
-    """Dispatch to the kernel matching the problem (constrained iff it has C/D/d)."""
-    return (diffsqp.riccati_solve_eq if "C" in prob else diffsqp.riccati_solve)(
-        **prob, **kw
-    )
-
-
 def assert_close(a, b, dtype, what):
     if b.numel() == 0:
         assert a.numel() == 0
@@ -58,7 +51,7 @@ def test_matches_kkt_reference(case, dtype, gamma, device):
         seed=sum(case),
     )
     eps = 1e-3 if dtype == torch.float32 else 1e-8
-    out = solve(prob, gamma=gamma, **({"eps": eps} if n_h else {}))
+    out = diffsqp.riccati_solve(**prob, gamma=gamma, eps=eps)
     ref = reference.kkt_reference(
         prob, gamma=gamma, eps=eps
     )  # sees exactly the (rounded) inputs the solver saw
@@ -73,7 +66,7 @@ def test_long_horizon_stays_accurate(n_h, device):
     # of P by ~1e14 over 30 stages: without symmetrizing P, P_0 turns
     # indefinite and dx is off by O(1).
     prob = problems.random_problem(4, 30, 12, 8, n_h, device=device, seed=1)
-    out = solve(prob)
+    out = diffsqp.riccati_solve(**prob)
     ref = reference.kkt_reference(prob)
     for k in ("dx", "du", "mu") + (("nu",) if n_h else ()):
         assert_close(out[k], ref[k], torch.float64, k)
@@ -94,7 +87,7 @@ def test_output_keys():
         "mu",
     }
     p = problems.random_problem(1, 4, 3, 3, 1)
-    assert set(diffsqp.riccati_solve_eq(**p)) == {
+    assert set(diffsqp.riccati_solve(**p)) == {
         "dx",
         "du",
         "Ku",
@@ -115,7 +108,7 @@ def test_feasibility(n_h, dtype, device):
     prob = problems.random_problem(
         n_batch, horizon, n_x, n_u, n_h, dtype=dtype, device=device, seed=11
     )
-    o = solve(prob)
+    o = diffsqp.riccati_solve(**prob)
     dyn = (
         o["dx"][:, 1:]
         - (prob["A"] @ o["dx"][:, :-1, :, None]).squeeze(-1)
@@ -141,7 +134,7 @@ def test_policy_reproduces_trajectory(device):
     # du_k = Ku_k dx_k + ku_k and mu_k = P_k dx_k + p_k for both kernels.
     for n_h in (0, 2):
         prob = problems.random_problem(2, 7, 4, 3, n_h, device=device, seed=21)
-        o = solve(prob)
+        o = diffsqp.riccati_solve(**prob)
         du = (o["Ku"] @ o["dx"][:, :-1, :, None]).squeeze(-1) + o["ku"]
         torch.testing.assert_close(du, o["du"], rtol=1e-10, atol=1e-10)
         mu = (o["P"] @ o["dx"][..., None]).squeeze(-1) + o["p"]
@@ -153,8 +146,8 @@ def test_policy_reproduces_trajectory(device):
 @pytest.mark.parametrize("n_h", [0, 2])
 def test_cpu_cuda_parity(n_h, dtype):
     prob = problems.random_problem(5, 10, 6, 4, n_h, dtype=dtype, seed=5)
-    cpu = solve(prob)
-    gpu = solve({k: v.cuda() for k, v in prob.items()})
+    cpu = diffsqp.riccati_solve(**prob)
+    gpu = diffsqp.riccati_solve(**{k: v.cuda() for k, v in prob.items()})
     assert cpu.keys() == gpu.keys()
     for k in cpu:
         scale = max(1.0, cpu[k].abs().max().item()) if cpu[k].numel() else 1.0
@@ -165,9 +158,9 @@ def test_cpu_cuda_parity(n_h, dtype):
 @pytest.mark.parametrize("n_h", [0, 2])
 def test_batch_independence(n_h, device):
     prob = problems.random_problem(4, 7, 4, 3, n_h, device=device, seed=3)
-    full = solve(prob)
+    full = diffsqp.riccati_solve(**prob)
     i = 2
-    single = solve({k: v[i : i + 1] for k, v in prob.items()})
+    single = diffsqp.riccati_solve(**{k: v[i : i + 1] for k, v in prob.items()})
     for k in full:
         torch.testing.assert_close(
             single[k][0], full[k][i], rtol=1e-12, atol=1e-12
@@ -182,12 +175,18 @@ def test_vacuous_constraint_equals_unconstrained_kernel():
     def z(*s):
         return torch.zeros(*s, dtype=torch.float64)
 
-    b = diffsqp.riccati_solve_eq(
+    b = diffsqp.riccati_solve(
         **prob, C=z(2, 6, 1, 3), D=z(2, 6, 1, 3), d=z(2, 6, 1)
     )
     for k in a:
         torch.testing.assert_close(a[k], b[k], rtol=1e-6, atol=1e-6)
     assert b["nu"].abs().max() == 0
+
+
+def test_partial_equality_inputs_rejected():
+    prob = problems.random_problem(2, 6, 3, 3, 1, seed=1)
+    with pytest.raises(ValueError):
+        diffsqp.riccati_solve(**{k: v for k, v in prob.items() if k != "d"})
 
 
 def test_dlpack_numpy_interop():
@@ -218,11 +217,9 @@ def test_dlpack_numpy_interop():
         )
 
     prob = problems.random_problem(n_batch, horizon, n_x, n_u, n_h, seed=2)
-    ref = diffsqp.riccati_solve_eq(**prob)
+    ref = diffsqp.riccati_solve(**prob)
     outs = {k: np.empty(s) for k, s in eq_shapes.items()}
-    _diffsqp.riccati_eq(
-        {k: v.numpy() for k, v in prob.items()}, outs, 0.0, 1e-8
-    )
+    _diffsqp.riccati({k: v.numpy() for k, v in prob.items()}, outs, 0.0, 1e-8)
     for k in outs:
         np.testing.assert_allclose(
             outs[k], ref[k].numpy(), rtol=1e-12, atol=1e-12
@@ -252,14 +249,14 @@ def test_input_validation():
     cprob = problems.random_problem(2, 6, 3, 3, 2, seed=1)
     couts = {
         k: torch.empty_like(v)
-        for k, v in diffsqp.riccati_solve_eq(**cprob).items()
+        for k, v in diffsqp.riccati_solve(**cprob).items()
     }
 
     def empty(*s):
         return torch.empty(*s, dtype=torch.float64)
 
     with pytest.raises(ValueError):
-        _diffsqp.riccati_eq(
+        _diffsqp.riccati(
             dict(
                 prob, C=empty(2, 5, 0, 3), D=empty(2, 5, 0, 2), d=empty(2, 5, 0)
             ),
@@ -271,7 +268,7 @@ def test_input_validation():
             ),
         )
     with pytest.raises(ValueError):
-        _diffsqp.riccati_eq(
+        _diffsqp.riccati(
             dict(
                 cprob,
                 C=empty(2, 5, 4, 3),

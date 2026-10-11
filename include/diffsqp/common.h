@@ -6,7 +6,7 @@ namespace diffsqp {
 // All arrays are contiguous, batch-major, row-major.
 // Stage k = horizon is the terminal stage (only Q, q are used there).
 
-// ---- Plain (unconstrained) LQR
+// ---- LQR, optionally with stage state-control equality constraints
 template <class T>
 struct LqrProblem {
     int n_batch, horizon, n_x, n_u;
@@ -22,6 +22,14 @@ struct LqrProblem {
     const T* S;  // [n_batch, horizon-1, n_u, n_x]
     // Tikhonov regularization on R'
     T gamma;
+    // Optional stage equalities C dx + D du + d = 0, only read by the
+    // equality-constrained recursion (Riccati*Eq*, Admm*Eq*); n_h = 0 and
+    // nullptrs when absent.
+    int n_h = 0;           // 0, or 1 <= n_h <= n_u
+    const T* C = nullptr;  // [n_batch, horizon-1, n_h, n_x]
+    const T* D = nullptr;  // [n_batch, horizon-1, n_h, n_u]
+    const T* d = nullptr;  // [n_batch, horizon-1, n_h]
+    T eps = T(0);          // dual regularization of the extended KKT system
 };
 
 template <class T>
@@ -33,23 +41,10 @@ struct LqrSolution {
     T* P;   // [n_batch, horizon, n_x,n_x]
     T* p;   // [n_batch, horizon, n_x]
     T* mu;  // [n_batch, horizon, n_x]
-};
-
-// ---- LQR with stage state-control equality constraints C dx + D du + d = 0
-template <class T>
-struct EqLqrProblem : LqrProblem<T> {
-    int n_h;     // number of constraints per stage, 1 <= n_h <= n_u
-    const T* C;  // [n_batch, horizon-1, n_h, n_x]
-    const T* D;  // [n_batch, horizon-1, n_h, n_u]
-    const T* d;  // [n_batch, horizon-1, n_h]
-    T eps;       // dual regularization of the extended KKT system
-};
-
-template <class T>
-struct EqLqrSolution : LqrSolution<T> {
-    T* Knu;  // [n_batch, horizon-1, n_h, n_x]
-    T* knu;  // [n_batch, horizon-1, n_h]
-    T* nu;   // [n_batch, horizon-1, n_h]
+    // Only written by the equality-constrained recursion; nullptr otherwise.
+    T* Knu = nullptr;  // [n_batch, horizon-1, n_h, n_x]
+    T* knu = nullptr;  // [n_batch, horizon-1, n_h]
+    T* nu = nullptr;   // [n_batch, horizon-1, n_h]
 };
 
 }  // namespace diffsqp

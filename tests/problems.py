@@ -80,9 +80,7 @@ def random_constraints(prob, n_c, kind="box", seed=0):
         anchor_cost = dict(
             P, q=rnd(n_batch, horizon, n_x), r=rnd(n_batch, horizon - 1, n_u)
         )
-        a = (diffsqp.riccati_solve_eq if "C" in P else diffsqp.riccati_solve)(
-            **anchor_cost
-        )
+        a = diffsqp.riccati_solve(**anchor_cost)
         v = (M @ a["dx"][..., None]).squeeze(-1) + n
         v[:, :-1] += (N @ a["du"][..., None]).squeeze(-1)
         lo = 0.05 + 0.5 * torch.rand(
