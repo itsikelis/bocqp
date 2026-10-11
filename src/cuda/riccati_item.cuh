@@ -206,6 +206,15 @@ __device__ void RiccatiBackwardItem(const LqrProblem<T>& prob,
                           true);  // P_k += S_ext^T K_ext
         Gemm<true, false>(n_x, 1, n_ext, Ws, n_cols, W + n_x, n_cols, pk, 1,
                           true);  // p_k += S_ext^T k_ext
+
+        // Ensure symmetricity of P_k (lost from rounding errors).
+        for (int idx = tid; idx < static_cast<int>(sz_xx); idx += n_threads) {
+            const int a = idx / n_x, c = idx % n_x;
+            if (a < c)
+                Pk[a * n_x + c] = Pk[c * n_x + a] =
+                    T(0.5) * (Pk[a * n_x + c] + Pk[c * n_x + a]);
+        }
+        __syncthreads();
     }
 }
 

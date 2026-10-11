@@ -173,6 +173,11 @@ void RiccatiBackwardItem(const LqrProblem<T>& prob, const Item<T>& item,
         Pk.noalias() += w.Sext.transpose() * w.Kext;
         pk.noalias() += w.Sext.transpose() * w.kext;
 
+        // Ensure symmetricity of P_k (lost from rounding errors).
+        for (int a = 0; a < n_x; ++a)
+            for (int c = a + 1; c < n_x; ++c)
+                Pk(a, c) = Pk(c, a) = T(0.5) * (Pk(a, c) + Pk(c, a));
+
         MatMap<T>(item.Ku + k * sz_ux, n_u, n_x) = w.Kext.topRows(n_u);
         VecMap<T>(item.ku + k * n_u, n_u) = w.kext.head(n_u);
         if constexpr (has_eq) {

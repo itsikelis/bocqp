@@ -67,6 +67,21 @@ def test_matches_kkt_reference(case, dtype, gamma, device):
         assert_close(out[k], ref[k], dtype, k)
 
 
+@pytest.mark.parametrize("n_h", [0, 4])
+def test_long_horizon_stays_accurate(n_h, device):
+    # With equality rows the recursion amplifies the antisymmetric roundoff
+    # of P by ~1e14 over 30 stages: without symmetrizing P, P_0 turns
+    # indefinite and dx is off by O(1).
+    prob = problems.random_problem(4, 30, 12, 8, n_h, device=device, seed=1)
+    out = solve(prob)
+    ref = reference.kkt_reference(prob)
+    for k in ("dx", "du", "mu") + (("nu",) if n_h else ()):
+        assert_close(out[k], ref[k], torch.float64, k)
+    P = out["P"].cpu()
+    assert torch.equal(P, P.mT)
+    assert torch.linalg.eigvalsh(P).min() > 0
+
+
 def test_output_keys():
     p = problems.random_problem(1, 4, 3, 2, 0)
     assert set(diffsqp.riccati_solve(**p)) == {
