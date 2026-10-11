@@ -3,7 +3,9 @@ import torch
 
 import diffsqp
 
-DEVICES = ["cpu"] + (["cuda"] if diffsqp.has_cuda and torch.cuda.is_available() else [])
+DEVICES = ["cpu"] + (
+    ["cuda"] if diffsqp.has_cuda and torch.cuda.is_available() else []
+)
 
 
 @pytest.fixture(params=DEVICES)

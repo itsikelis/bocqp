@@ -1,0 +1,23 @@
+---
+Language: Cpp
+BasedOnStyle: Google
+DerivePointerAlignment: false
+PointerAlignment: Left
+IndentWidth: 4
+ContinuationIndentWidth: 4
+AccessModifierOffset: -4
+IncludeBlocks: Regroup
+IncludeCategories:
+  # C system headers.
+  - Regex: '^<(assert|ctype|errno|fenv|float|inttypes|limits|math|signal|stdarg|stddef|stdint|stdio|stdlib|string|time|unistd)\.h>$'
+    Priority: 1
+  # C++ standard library headers.
+  - Regex: '^<[a-z_]+>$'
+    Priority: 2
+  # Third-party libraries (nanobind, Eigen, CUDA, ...).
+  - Regex: '^<.*>$'
+    Priority: 3
+  # Project headers.
+  - Regex: '^".*"$'
+    Priority: 4
+...
