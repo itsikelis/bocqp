@@ -54,24 +54,27 @@ struct AdmmState {
 
 // dx, du of the solution are read on entry as the proximal / warm-start point.
 template <class T>
-void AdmmCpu(const LqrProblem<T>&, const InequalityConstraints<T>&,
-             const AdmmSettings<T>&, const LqrSolution<T>&,
-             const QpSolution<T>&, const AdmmState<T>&);
+void AdmmCpu(const LqrParameters<T>&, const LqrProblem<T>&,
+             const InequalityConstraints<T>&, const AdmmSettings<T>&,
+             const LqrSolution<T>&, const QpSolution<T>&, const AdmmState<T>&);
 template <class T>
-void AdmmEqCpu(const LqrProblem<T>&, const InequalityConstraints<T>&,
-               const AdmmSettings<T>&, const LqrSolution<T>&,
-               const QpSolution<T>&, const AdmmState<T>&);
+void AdmmEqCpu(const LqrParameters<T>&, const LqrProblem<T>&,
+               const InequalityConstraints<T>&, const AdmmSettings<T>&,
+               const LqrSolution<T>&, const QpSolution<T>&,
+               const AdmmState<T>&);
 
 #ifdef DIFFSQP_HAVE_CUDA
 // Device pointers; `stream` is a cudaStream_t (0 = default stream).
 template <class T>
-void AdmmCuda(const LqrProblem<T>&, const InequalityConstraints<T>&,
-              const AdmmSettings<T>&, const LqrSolution<T>&,
-              const QpSolution<T>&, const AdmmState<T>&, void* stream);
+void AdmmCuda(const LqrParameters<T>&, const LqrProblem<T>&,
+              const InequalityConstraints<T>&, const AdmmSettings<T>&,
+              const LqrSolution<T>&, const QpSolution<T>&, const AdmmState<T>&,
+              void* stream);
 template <class T>
-void AdmmEqCuda(const LqrProblem<T>&, const InequalityConstraints<T>&,
-                const AdmmSettings<T>&, const LqrSolution<T>&,
-                const QpSolution<T>&, const AdmmState<T>&, void* stream);
+void AdmmEqCuda(const LqrParameters<T>&, const LqrProblem<T>&,
+                const InequalityConstraints<T>&, const AdmmSettings<T>&,
+                const LqrSolution<T>&, const QpSolution<T>&,
+                const AdmmState<T>&, void* stream);
 #endif
 
 }  // namespace diffsqp

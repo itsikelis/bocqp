@@ -15,16 +15,20 @@ namespace diffsqp {
 
 // Host pointers.
 template <class T>
-void RiccatiCpu(const LqrProblem<T>&, const LqrSolution<T>&);
+void RiccatiCpu(const LqrParameters<T>&, const LqrProblem<T>&,
+                const LqrSolution<T>&);
 template <class T>
-void RiccatiEqCpu(const LqrProblem<T>&, const LqrSolution<T>&);
+void RiccatiEqCpu(const LqrParameters<T>&, const LqrProblem<T>&,
+                  const LqrSolution<T>&);
 
 #ifdef DIFFSQP_HAVE_CUDA
 // Device pointers; `stream` is a cudaStream_t (0 = default stream).
 template <class T>
-void RiccatiCuda(const LqrProblem<T>&, const LqrSolution<T>&, void* stream);
+void RiccatiCuda(const LqrParameters<T>&, const LqrProblem<T>&,
+                 const LqrSolution<T>&, void* stream);
 template <class T>
-void RiccatiEqCuda(const LqrProblem<T>&, const LqrSolution<T>&, void* stream);
+void RiccatiEqCuda(const LqrParameters<T>&, const LqrProblem<T>&,
+                   const LqrSolution<T>&, void* stream);
 #endif
 
 }  // namespace diffsqp

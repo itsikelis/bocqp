@@ -33,7 +33,8 @@ __host__ __device__ inline size_t RiccatiScratchSize(int n_x, int n_u,
 // k*n_ext) for RiccatiLinearBackwardSingle; otherwise it is built in scratch
 // and `piv` needs room for n_ext ints (has_eq only).
 template <class T, bool has_eq>
-__device__ void RiccatiBackwardSingle(const LqrProblemSingle<T>& prob,
+__device__ void RiccatiBackwardSingle(const LqrParameters<T>& params,
+                                      const LqrProblemSingle<T>& prob,
                                       const LqrSolutionSingle<T>& sol, T* scr,
                                       T* fac, int* piv) {
     const int tid = threadIdx.x, n_threads = blockDim.x;
@@ -88,13 +89,13 @@ __device__ void RiccatiBackwardSingle(const LqrProblemSingle<T>& prob,
             T v;
             if (a < n_u && c < n_u)
                 v = prob.R[k * sz_uu + a * n_u + c] +
-                    (a == c ? prob.gamma : T(0));
+                    (a == c ? params.gamma : T(0));
             else if (a < n_u)
                 v = prob.D[k * sz_hu + (c - n_u) * n_u + a];
             else if (c < n_u)
                 v = prob.D[k * sz_hu + (a - n_u) * n_u + c];
             else
-                v = (a == c) ? -prob.eps : T(0);
+                v = (a == c) ? -params.eps : T(0);
             Rext[idx] = v;
         }
         for (int idx = tid; idx < n_ext * n_cols; idx += n_threads) {

@@ -58,7 +58,8 @@ struct RiccatiWork {
 
 // Backward pass: Ku, ku, P, p (and Knu, knu); stores the stage factors in `w`.
 template <class T, bool has_eq>
-void RiccatiBackwardSingle(const LqrProblemSingle<T>& prob,
+void RiccatiBackwardSingle(const LqrParameters<T>& params,
+                           const LqrProblemSingle<T>& prob,
                            const LqrSolutionSingle<T>& sol,
                            RiccatiWork<T, has_eq>& w) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
@@ -96,7 +97,7 @@ void RiccatiBackwardSingle(const LqrProblemSingle<T>& prob,
         // R_ext = [R' D^T; D -eps I], S_ext = [S'; C], r_ext = [r'; d]
         auto Rp = w.Rext.topLeftCorner(n_u, n_u);
         Rp = ConstMatMap<T>(prob.R + k * sz_uu, n_u, n_u);
-        Rp.diagonal().array() += prob.gamma;
+        Rp.diagonal().array() += params.gamma;
         Rp.noalias() += Bk.transpose() * w.PB;
         w.Sext.topRows(n_u) = ConstMatMap<T>(prob.S + k * sz_ux, n_u, n_x);
         w.Sext.topRows(n_u).noalias() += Bk.transpose() * w.PA;
@@ -109,7 +110,7 @@ void RiccatiBackwardSingle(const LqrProblemSingle<T>& prob,
             w.Rext.bottomLeftCorner(n_h, n_u) = Dk;
             w.Rext.bottomRightCorner(n_h, n_h).setZero();
             w.Rext.bottomRightCorner(n_h, n_h).diagonal().setConstant(
-                -prob.eps);
+                -params.eps);
             w.Sext.bottomRows(n_h) =
                 ConstMatMap<T>(prob.C + k * sz_hx, n_h, n_x);
             w.rext.tail(n_h) = ConstVecMap<T>(prob.d + k * n_h, n_h);

@@ -71,7 +71,8 @@ void AdmmProjectUpdate(const LqrProblem<T>& prob, const Item<T>& item,
 
 // Step 6 at the relaxed iterate (see the CUDA version for definitions).
 template <class T, bool has_eq>
-Residuals<T> AdmmResiduals(const LqrProblem<T>& prob, const Item<T>& nom,
+Residuals<T> AdmmResiduals(const LqrParameters<T>& params,
+                           const LqrProblem<T>& prob, const Item<T>& nom,
                            const Item<T>& item, const EqItem<T>& eq,
                            const IneqItem<T>& c, const T* z, const T* xi,
                            T* tmp) {
@@ -84,7 +85,7 @@ Residuals<T> AdmmResiduals(const LqrProblem<T>& prob, const Item<T>& nom,
             std::max(r.norm_p, std::max(std::abs(tmp[idx]), std::abs(z[idx])));
     }
     const Stationarity<T> st = QpStationarity<T, has_eq>(
-        prob, nom, eq, c, item.dx, item.du, item.mu, eq.nu, xi);
+        params, prob, nom, eq, c, item.dx, item.du, item.mu, eq.nu, xi);
     r.r_dual = st.res;
     r.norm_d = st.norm;
     return r;
@@ -127,9 +128,10 @@ void AdmmFinalize(const IneqItem<T>& c, int n_rows, const AdmmSettings<T>& s,
 }
 
 template <class T, bool has_eq>
-void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
-         const AdmmSettings<T>& s, const LqrSolution<T>& sol,
-         const QpSolution<T>& qp, const AdmmState<T>& st) {
+void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
+         const InequalityConstraints<T>& cons, const AdmmSettings<T>& s,
+         const LqrSolution<T>& sol, const QpSolution<T>& qp,
+         const AdmmState<T>& st) {
     const int n_h = has_eq ? prob.n_h : 0;
     const size_t nb = prob.n_batch, H = prob.horizon, n_x = prob.n_x,
                  n_u = prob.n_u, n_c = cons.n_c;
@@ -150,8 +152,7 @@ void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
             tmp(H * n_c);
 
 #pragma omp for schedule(dynamic)
-        for (int bi = 0; bi < prob.n_batch; ++bi) {
-            const size_t i = bi;
+        for (size_t i = 0; i < prob.n_batch; ++i) {
             const int n_rows = static_cast<int>(H * n_c);
             const Item<T> nom(prob, sol, i), item(aug_prob, sol, i);
             EqItem<T> eq;
@@ -188,7 +189,7 @@ void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
                               du_prev.data(), aug);
 
                 if (rho_changed || s.lqr_mode == LqrMode::kFull)
-                    RiccatiBackwardSingle<T, has_eq>(aug_i, sol_i, w);
+                    RiccatiBackwardSingle<T, has_eq>(params, aug_i, sol_i, w);
                 else
                     RiccatiLinearBackwardSingle<T, has_eq>(aug_i, sol_i, w);
                 rho_changed = false;
@@ -204,8 +205,8 @@ void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
                 const bool update = s.rho_strategy != RhoStrategy::kFixed &&
                                     it % s.rho_update_every == 0;
                 if (!check && !update) continue;
-                res = AdmmResiduals<T, has_eq>(prob, nom, item, eq, c, z, xi,
-                                               tmp.data());
+                res = AdmmResiduals<T, has_eq>(params, prob, nom, item, eq, c,
+                                               z, xi, tmp.data());
                 if (std::isinf(res.r_prim) || std::isinf(res.r_dual)) {
                     status = QpStatus::kFailed;
                     break;
@@ -240,26 +241,28 @@ void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
 }  // namespace cpu
 
 template <class T>
-void AdmmCpu(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
-             const AdmmSettings<T>& s, const LqrSolution<T>& sol,
-             const QpSolution<T>& qp, const AdmmState<T>& st) {
-    cpu::Run<T, false>(prob, cons, s, sol, qp, st);
+void AdmmCpu(const LqrParameters<T>& params, const LqrProblem<T>& prob,
+             const InequalityConstraints<T>& cons, const AdmmSettings<T>& s,
+             const LqrSolution<T>& sol, const QpSolution<T>& qp,
+             const AdmmState<T>& st) {
+    cpu::Run<T, false>(params, prob, cons, s, sol, qp, st);
 }
 
 template <class T>
-void AdmmEqCpu(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
-               const AdmmSettings<T>& s, const LqrSolution<T>& sol,
-               const QpSolution<T>& qp, const AdmmState<T>& st) {
+void AdmmEqCpu(const LqrParameters<T>& params, const LqrProblem<T>& prob,
+               const InequalityConstraints<T>& cons, const AdmmSettings<T>& s,
+               const LqrSolution<T>& sol, const QpSolution<T>& qp,
+               const AdmmState<T>& st) {
     CheckEq(prob, sol);
-    cpu::Run<T, true>(prob, cons, s, sol, qp, st);
+    cpu::Run<T, true>(params, prob, cons, s, sol, qp, st);
 }
 
 #define DIFFSQP_INST(T)                                                       \
-    template void AdmmCpu<T>(const LqrProblem<T>&,                            \
+    template void AdmmCpu<T>(const LqrParameters<T>&, const LqrProblem<T>&,   \
                              const InequalityConstraints<T>&,                 \
                              const AdmmSettings<T>&, const LqrSolution<T>&,   \
                              const QpSolution<T>&, const AdmmState<T>&);      \
-    template void AdmmEqCpu<T>(const LqrProblem<T>&,                          \
+    template void AdmmEqCpu<T>(const LqrParameters<T>&, const LqrProblem<T>&, \
                                const InequalityConstraints<T>&,               \
                                const AdmmSettings<T>&, const LqrSolution<T>&, \
                                const QpSolution<T>&, const AdmmState<T>&);

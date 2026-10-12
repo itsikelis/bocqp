@@ -21,9 +21,21 @@ namespace diffsqp {
 // and the pointers address that item only.
 
 // ---- LQR, optionally with stage state-control equality constraints
+template <class T>
+struct LqrParameters {
+    // Tikhonov regularization on R'
+    T gamma;
+    // dual regularization of the extended KKT system (in the equality
+    // constrained version)
+    T eps = T(0);
+};
+
 template <class T, bool is_batched = true>
 struct LqrProblem {
-    int n_batch, horizon, n_x, n_u;
+    size_t n_batch;
+    size_t horizon;
+    size_t n_x;
+    size_t n_u;
     // Dynamics
     const T* A;  // [n_batch, horizon-1, n_x, n_x]
     const T* B;  // [n_batch, horizon-1, n_x, n_u]
@@ -34,16 +46,13 @@ struct LqrProblem {
     const T* R;  // [n_batch, horizon-1, n_u, n_u]
     const T* r;  // [n_batch, horizon-1, n_u]
     const T* S;  // [n_batch, horizon-1, n_u, n_x]
-    // Tikhonov regularization on R'
-    T gamma;
     // Optional stage equalities C dx + D du + d = 0, only read by the
     // equality-constrained recursion (Riccati*Eq*, Admm*Eq*); n_h = 0 and
     // nullptrs when absent.
-    int n_h = 0;           // 0, or 1 <= n_h <= n_u
+    size_t n_h = 0;        // 0, or 1 <= n_h <= n_u
     const T* C = nullptr;  // [n_batch, horizon-1, n_h, n_x]
     const T* D = nullptr;  // [n_batch, horizon-1, n_h, n_u]
     const T* d = nullptr;  // [n_batch, horizon-1, n_h]
-    T eps = T(0);          // dual regularization of the extended KKT system
 
     // View of batch item i.
     DIFFSQP_HD LqrProblem<T, false> AtBatchIdx(size_t i) const {
@@ -62,12 +71,10 @@ struct LqrProblem {
         s.R = R + i * (H - 1) * nu * nu;
         s.r = r + i * (H - 1) * nu;
         s.S = S + i * (H - 1) * nu * nx;
-        s.gamma = gamma;
         s.n_h = n_h;
         s.C = C + i * (H - 1) * nh * nx;
         s.D = D + i * (H - 1) * nh * nu;
         s.d = d + i * (H - 1) * nh;
-        s.eps = eps;
         return s;
     }
 };

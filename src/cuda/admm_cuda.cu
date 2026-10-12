@@ -132,7 +132,8 @@ struct Residuals {
 //   r_dual = |H x + q + A^T y| (QpStationarity),  norm_d = max(|H x|, |q|, |A^T
 //   y|).
 template <class T, bool has_eq>
-__device__ Residuals<T> AdmmResiduals(const LqrProblem<T>& prob,
+__device__ Residuals<T> AdmmResiduals(const LqrParameters<T>& params,
+                                      const LqrProblem<T>& prob,
                                       const Item<T>& nom, const Item<T>& item,
                                       const EqItem<T>& eq, const IneqItem<T>& c,
                                       const T* z, const T* xi, T* tmp) {
@@ -144,7 +145,7 @@ __device__ Residuals<T> AdmmResiduals(const LqrProblem<T>& prob,
         np = fmax(np, fmax(fabs(tmp[idx]), fabs(z[idx])));
     }
     const Stationarity<T> st = QpStationarity<T, has_eq>(
-        prob, nom, eq, c, item.dx, item.du, item.mu, eq.nu, xi);
+        params, prob, nom, eq, c, item.dx, item.du, item.mu, eq.nu, xi);
     Residuals<T> r;
     r.r_prim = cuda_la::BlockMax(rp);
     r.norm_p = cuda_la::BlockMax(np);
@@ -196,9 +197,9 @@ __device__ void AdmmFinalize(const IneqItem<T>& c, int n_rows,
 // block-uniform (scalars come from BlockMax), so there is no host
 // synchronisation.
 template <class T, bool has_eq>
-__global__ void AdmmKernel(LqrProblem<T> prob, LqrSolution<T> sol,
-                           InequalityConstraints<T> cons, AdmmSettings<T> s,
-                           QpSolution<T> qp, AdmmState<T> st,
+__global__ void AdmmKernel(LqrParameters<T> params, LqrProblem<T> prob,
+                           LqrSolution<T> sol, InequalityConstraints<T> cons,
+                           AdmmSettings<T> s, QpSolution<T> qp, AdmmState<T> st,
                            AdmmWorkspace<T> ws, unsigned char* gscratch,
                            size_t item_bytes) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
@@ -258,7 +259,8 @@ __global__ void AdmmKernel(LqrProblem<T> prob, LqrSolution<T> sol,
 
         // 3: inner LQR
         if (rho_changed || s.lqr_mode == LqrMode::kFull)
-            RiccatiBackwardSingle<T, has_eq>(aug_i, sol_i, scr, fac, piv);
+            RiccatiBackwardSingle<T, has_eq>(params, aug_i, sol_i, scr, fac,
+                                             piv);
         else
             RiccatiLinearBackwardSingle<T, has_eq>(aug_i, sol_i, scr, fac, piv);
         rho_changed = false;
@@ -274,7 +276,8 @@ __global__ void AdmmKernel(LqrProblem<T> prob, LqrSolution<T> sol,
         const bool update = s.rho_strategy != RhoStrategy::kFixed &&
                             it % s.rho_update_every == 0;
         if (!check && !update) continue;
-        res = AdmmResiduals<T, has_eq>(prob, nom, item, eq, c, z, xi, tmp);
+        res = AdmmResiduals<T, has_eq>(params, prob, nom, item, eq, c, z, xi,
+                                       tmp);
         if (isinf(res.r_prim) || isinf(res.r_dual)) {
             status = QpStatus::kFailed;
             break;
@@ -306,9 +309,10 @@ __global__ void AdmmKernel(LqrProblem<T> prob, LqrSolution<T> sol,
 }
 
 template <class T, bool has_eq>
-void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
-         const AdmmSettings<T>& s, const LqrSolution<T>& sol,
-         const QpSolution<T>& qp, const AdmmState<T>& st, void* stream_ptr) {
+void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
+         const InequalityConstraints<T>& cons, const AdmmSettings<T>& s,
+         const LqrSolution<T>& sol, const QpSolution<T>& qp,
+         const AdmmState<T>& st, void* stream_ptr) {
     const int n_h = has_eq ? prob.n_h : 0;
     if (prob.n_batch == 0) return;
     const cudaStream_t stream = static_cast<cudaStream_t>(stream_ptr);
@@ -324,11 +328,11 @@ void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
 
     const size_t scratch_bytes =
         RiccatiScratchSize(prob.n_x, prob.n_u, n_ext) * sizeof(T);
-    const int n_dim = std::max({prob.n_x, n_ext, cons.n_c});
+    const int n_dim = std::max({static_cast<int>(prob.n_x), n_ext, cons.n_c});
     try {
         LaunchPerItem(AdmmKernel<T, has_eq>, prob.n_batch, scratch_bytes, n_dim,
-                      stream, "admm kernel launch", prob, sol, cons, s, qp, st,
-                      ws);
+                      stream, "admm kernel launch", params, prob, sol, cons, s,
+                      qp, st, ws);
     } catch (...) {
         cudaFreeAsync(base, stream);
         throw;
@@ -340,29 +344,33 @@ void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
 }  // namespace cuda
 
 template <class T>
-void AdmmCuda(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
-              const AdmmSettings<T>& s, const LqrSolution<T>& sol,
-              const QpSolution<T>& qp, const AdmmState<T>& st, void* stream) {
-    cuda::Run<T, false>(prob, cons, s, sol, qp, st, stream);
+void AdmmCuda(const LqrParameters<T>& params, const LqrProblem<T>& prob,
+              const InequalityConstraints<T>& cons, const AdmmSettings<T>& s,
+              const LqrSolution<T>& sol, const QpSolution<T>& qp,
+              const AdmmState<T>& st, void* stream) {
+    cuda::Run<T, false>(params, prob, cons, s, sol, qp, st, stream);
 }
 
 template <class T>
-void AdmmEqCuda(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
-                const AdmmSettings<T>& s, const LqrSolution<T>& sol,
-                const QpSolution<T>& qp, const AdmmState<T>& st, void* stream) {
+void AdmmEqCuda(const LqrParameters<T>& params, const LqrProblem<T>& prob,
+                const InequalityConstraints<T>& cons, const AdmmSettings<T>& s,
+                const LqrSolution<T>& sol, const QpSolution<T>& qp,
+                const AdmmState<T>& st, void* stream) {
     CheckEq(prob, sol);
-    cuda::Run<T, true>(prob, cons, s, sol, qp, st, stream);
+    cuda::Run<T, true>(params, prob, cons, s, sol, qp, st, stream);
 }
 
-#define DIFFSQP_INST(T)                                                      \
-    template void AdmmCuda<T>(                                               \
-        const LqrProblem<T>&, const InequalityConstraints<T>&,               \
-        const AdmmSettings<T>&, const LqrSolution<T>&, const QpSolution<T>&, \
-        const AdmmState<T>&, void*);                                         \
-    template void AdmmEqCuda<T>(                                             \
-        const LqrProblem<T>&, const InequalityConstraints<T>&,               \
-        const AdmmSettings<T>&, const LqrSolution<T>&, const QpSolution<T>&, \
-        const AdmmState<T>&, void*);
+#define DIFFSQP_INST(T)                                                        \
+    template void AdmmCuda<T>(const LqrParameters<T>&, const LqrProblem<T>&,   \
+                              const InequalityConstraints<T>&,                 \
+                              const AdmmSettings<T>&, const LqrSolution<T>&,   \
+                              const QpSolution<T>&, const AdmmState<T>&,       \
+                              void*);                                          \
+    template void AdmmEqCuda<T>(const LqrParameters<T>&, const LqrProblem<T>&, \
+                                const InequalityConstraints<T>&,               \
+                                const AdmmSettings<T>&, const LqrSolution<T>&, \
+                                const QpSolution<T>&, const AdmmState<T>&,     \
+                                void*);
 DIFFSQP_INST(float)
 DIFFSQP_INST(double)
 #undef DIFFSQP_INST

@@ -47,7 +47,6 @@ struct Item {
 template <class T>
 struct EqItem {
     int n_h = 0;
-    T eps = T(0);
     const T *C = nullptr, *D = nullptr, *d = nullptr;
     T *Knu = nullptr, *knu = nullptr, *nu = nullptr;
     EqItem() = default;
@@ -55,7 +54,6 @@ struct EqItem {
                       size_t i) {
         const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
         n_h = prob.n_h;
-        eps = prob.eps;
         C = prob.C + i * (horizon - 1) * n_h * n_x;
         D = prob.D + i * (horizon - 1) * n_h * n_u;
         d = prob.d + i * (horizon - 1) * n_h;
@@ -225,12 +223,10 @@ struct Stationarity {
 // (no S, A, C terms at the terminal stage; dx_0 is fixed so its rows are
 // skipped).
 template <class T, bool has_eq>
-__device__ Stationarity<T> QpStationarity(const LqrProblem<T>& prob,
-                                          const Item<T>& nom,
-                                          const EqItem<T>& eq,
-                                          const IneqItem<T>& c, const T* dx,
-                                          const T* du, const T* mu, const T* nu,
-                                          const T* xi) {
+__device__ Stationarity<T> QpStationarity(
+    const LqrParameters<T>& params, const LqrProblem<T>& prob,
+    const Item<T>& nom, const EqItem<T>& eq, const IneqItem<T>& c, const T* dx,
+    const T* du, const T* mu, const T* nu, const T* xi) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
               n_c = c.n_c, n_h = has_eq ? eq.n_h : 0;
     const int n_xu = n_x + n_u;
@@ -272,7 +268,7 @@ __device__ Stationarity<T> QpStationarity(const LqrProblem<T>& prob,
             const int a = col - n_x;
             for (int j = 0; j < n_u; ++j)
                 hx += nom.R[k * sz_uu + a * n_u + j] * du[k * n_u + j];
-            hx += prob.gamma * du[k * n_u + a];
+            hx += params.gamma * du[k * n_u + a];
             for (int j = 0; j < n_x; ++j)
                 hx += nom.S[k * sz_ux + a * n_x + j] * dx[k * n_x + j];
             lin = nom.r[k * n_u + a];

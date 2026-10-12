@@ -49,14 +49,12 @@ struct Item {
 template <class T>
 struct EqItem {
     int n_h = 0;
-    T eps = T(0);
     const T *C = nullptr, *D = nullptr, *d = nullptr;
     T *Knu = nullptr, *knu = nullptr, *nu = nullptr;
     EqItem() = default;
     EqItem(const LqrProblem<T>& prob, const LqrSolution<T>& sol, size_t i) {
         const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
         n_h = prob.n_h;
-        eps = prob.eps;
         C = prob.C + i * (horizon - 1) * n_h * n_x;
         D = prob.D + i * (horizon - 1) * n_h * n_u;
         d = prob.d + i * (horizon - 1) * n_h;
@@ -197,7 +195,8 @@ struct Stationarity {
 // Stationarity of the original QP at (dx, du, mu, nu, xi); see
 // src/cuda/qp_item.cuh.
 template <class T, bool has_eq>
-Stationarity<T> QpStationarity(const LqrProblem<T>& prob, const Item<T>& nom,
+Stationarity<T> QpStationarity(const LqrParameters<T>& params,
+                               const LqrProblem<T>& prob, const Item<T>& nom,
                                const EqItem<T>& eq, const IneqItem<T>& c,
                                const T* dx, const T* du, const T* mu,
                                const T* nu, const T* xi) {
@@ -248,7 +247,7 @@ Stationarity<T> QpStationarity(const LqrProblem<T>& prob, const Item<T>& nom,
     for (int k = 0; k < horizon - 1; ++k) {
         ConstVecMap<T> duk(du + k * n_u, n_u);
         hu.noalias() = ConstMatMap<T>(nom.R + k * sz_uu, n_u, n_u) * duk;
-        hu += prob.gamma * duk;
+        hu += params.gamma * duk;
         hu.noalias() += ConstMatMap<T>(nom.S + k * sz_ux, n_u, n_x) *
                         ConstVecMap<T>(dx + k * n_x, n_x);
         au.noalias() = ConstMatMap<T>(nom.B + k * sz_xu, n_x, n_u).transpose() *

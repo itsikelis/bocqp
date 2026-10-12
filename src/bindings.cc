@@ -18,6 +18,7 @@ using diffsqp::AdmmSettings;
 using diffsqp::AdmmState;
 using diffsqp::InequalityConstraints;
 using diffsqp::LqrMode;
+using diffsqp::LqrParameters;
 using diffsqp::LqrProblem;
 using diffsqp::LqrSolution;
 using diffsqp::QpSolution;
@@ -94,7 +95,7 @@ struct Args {
 
 template <class T>
 void FillLqr(const Args<T>& a, LqrProblem<T>& pb, LqrSolution<T>& s,
-             int n_batch, int horizon, int n_x, int n_u, double gamma) {
+             int n_batch, int horizon, int n_x, int n_u) {
     pb.n_batch = n_batch;
     pb.horizon = horizon;
     pb.n_x = n_x;
@@ -107,7 +108,6 @@ void FillLqr(const Args<T>& a, LqrProblem<T>& pb, LqrSolution<T>& s,
     pb.R = a.Input("R", {n_batch, horizon - 1, n_u, n_u});
     pb.r = a.Input("r", {n_batch, horizon - 1, n_u});
     pb.S = a.Input("S", {n_batch, horizon - 1, n_u, n_x});
-    pb.gamma = static_cast<T>(gamma);
     s.dx = a.Output("dx", {n_batch, horizon, n_x});
     s.du = a.Output("du", {n_batch, horizon - 1, n_u});
     s.Ku = a.Output("Ku", {n_batch, horizon - 1, n_u, n_x});
@@ -120,7 +120,7 @@ void FillLqr(const Args<T>& a, LqrProblem<T>& pb, LqrSolution<T>& s,
 // Equality-constraint inputs C, D, d and outputs Knu, knu, nu.
 template <class T>
 void FillEq(const Args<T>& a, LqrProblem<T>& pb, LqrSolution<T>& s, int n_batch,
-            int horizon, int n_x, int n_u, double eps) {
+            int horizon, int n_x, int n_u) {
     const int n_h = static_cast<int>(Get<In>(a.in, "C").shape(2));
     if (n_h < 1 || n_h > n_u)
         throw std::invalid_argument("need 1 <= n_h <= n_u");
@@ -128,7 +128,6 @@ void FillEq(const Args<T>& a, LqrProblem<T>& pb, LqrSolution<T>& s, int n_batch,
     pb.C = a.Input("C", {n_batch, horizon - 1, n_h, n_x});
     pb.D = a.Input("D", {n_batch, horizon - 1, n_h, n_u});
     pb.d = a.Input("d", {n_batch, horizon - 1, n_h});
-    pb.eps = static_cast<T>(eps);
     s.Knu = a.Output("Knu", {n_batch, horizon - 1, n_h, n_x});
     s.knu = a.Output("knu", {n_batch, horizon - 1, n_h});
     s.nu = a.Output("nu", {n_batch, horizon - 1, n_h});
@@ -143,22 +142,23 @@ void Run(nb::dict& in, nb::dict& out, double gamma, double eps,
     const bool eq = in.contains("C");
     LqrProblem<T> pb{};
     LqrSolution<T> s{};
-    FillLqr(a, pb, s, n_batch, horizon, n_x, n_u, gamma);
-    if (eq) FillEq(a, pb, s, n_batch, horizon, n_x, n_u, eps);
+    FillLqr(a, pb, s, n_batch, horizon, n_x, n_u);
+    if (eq) FillEq(a, pb, s, n_batch, horizon, n_x, n_u);
+    const LqrParameters<T> params{static_cast<T>(gamma), static_cast<T>(eps)};
     nb::gil_scoped_release release;
     if (cuda) {
 #ifdef DIFFSQP_HAVE_CUDA
         if (eq)
-            RiccatiEqCuda<T>(pb, s, st);
+            RiccatiEqCuda<T>(params, pb, s, st);
         else
-            RiccatiCuda<T>(pb, s, st);
+            RiccatiCuda<T>(params, pb, s, st);
 #else
         throw std::runtime_error("diffsqp was built without CUDA support");
 #endif
     } else if (eq) {
-        RiccatiEqCpu<T>(pb, s);
+        RiccatiEqCpu<T>(params, pb, s);
     } else {
-        RiccatiCpu<T>(pb, s);
+        RiccatiCpu<T>(params, pb, s);
     }
 }
 
@@ -302,22 +302,23 @@ void RunAdmm(nb::dict& in, nb::dict& out, nb::dict& state, nb::dict& settings,
     const bool eq = in.contains("C");
     LqrProblem<T> pb{};
     LqrSolution<T> sol{};
-    FillLqr(a, pb, sol, n_batch, horizon, n_x, n_u, gamma);
-    if (eq) FillEq(a, pb, sol, n_batch, horizon, n_x, n_u, eps);
+    FillLqr(a, pb, sol, n_batch, horizon, n_x, n_u);
+    if (eq) FillEq(a, pb, sol, n_batch, horizon, n_x, n_u);
+    const LqrParameters<T> params{static_cast<T>(gamma), static_cast<T>(eps)};
     nb::gil_scoped_release release;
     if (g.cuda) {
 #ifdef DIFFSQP_HAVE_CUDA
         if (eq)
-            AdmmEqCuda<T>(pb, cons, s, sol, qp, st, st_ptr);
+            AdmmEqCuda<T>(params, pb, cons, s, sol, qp, st, st_ptr);
         else
-            AdmmCuda<T>(pb, cons, s, sol, qp, st, st_ptr);
+            AdmmCuda<T>(params, pb, cons, s, sol, qp, st, st_ptr);
 #else
         throw std::runtime_error("diffsqp was built without CUDA support");
 #endif
     } else if (eq) {
-        AdmmEqCpu<T>(pb, cons, s, sol, qp, st);
+        AdmmEqCpu<T>(params, pb, cons, s, sol, qp, st);
     } else {
-        AdmmCpu<T>(pb, cons, s, sol, qp, st);
+        AdmmCpu<T>(params, pb, cons, s, sol, qp, st);
     }
 }
 
