@@ -1,8 +1,11 @@
-#ifndef SRC_CUDA_RICCATI_ITEM_CUH_
-#define SRC_CUDA_RICCATI_ITEM_CUH_
+#ifndef SRC_CUDA_RICCATI_SINGLE_CUH_
+#define SRC_CUDA_RICCATI_SINGLE_CUH_
 // Per-batch-item Riccati recursion (solver_math.tex, Sec. 3) as
 // block-cooperative device functions: every thread of the block owning the item
 // calls them with identical arguments.
+//
+// The functions take single-item views, prob.AtBatchIdx(i) and
+// sol.AtBatchIdx(prob, i).
 //
 // has_eq = false : typical recursion, Cholesky on R'.
 // has_eq = true  : stage equality constraints C dx + D du + d = 0, LU on R_ext
@@ -11,67 +14,13 @@
 #include "diffsqp/linalg_cuda.cuh"
 
 namespace diffsqp {
-namespace cuda_detail {
+namespace cuda {
 
 using cuda_la::Gemm;
 
-// Per-item views into the batch-major problem / solution arrays.
-template <class T>
-struct Item {
-    const T *A, *B, *b, *Q, *q, *R, *r, *S;
-    T *dx, *du, *Ku, *ku, *P, *p, *mu;
-    __device__ Item(const LqrProblem<T>& prob, const LqrSolution<T>& sol,
-                    size_t i) {
-        const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
-        A = prob.A + i * (horizon - 1) * n_x * n_x;
-        B = prob.B + i * (horizon - 1) * n_x * n_u;
-        b = prob.b + i * (horizon - 1) * n_x;
-
-        Q = prob.Q + i * horizon * n_x * n_x;
-        q = prob.q + i * horizon * n_x;
-        R = prob.R + i * (horizon - 1) * n_u * n_u;
-        r = prob.r + i * (horizon - 1) * n_u;
-        S = prob.S + i * (horizon - 1) * n_u * n_x;
-
-        dx = sol.dx + i * horizon * n_x;
-        du = sol.du + i * (horizon - 1) * n_u;
-
-        Ku = sol.Ku + i * (horizon - 1) * n_u * n_x;
-        ku = sol.ku + i * (horizon - 1) * n_u;
-
-        P = sol.P + i * horizon * n_x * n_x;
-        p = sol.p + i * horizon * n_x;
-
-        mu = sol.mu + i * horizon * n_x;
-    }
-};
-
-// Per-item views of the equality-constraint data; empty (n_h = 0) for the
-// typical recursion.
-template <class T>
-struct EqItem {
-    int n_h = 0;
-    T eps = T(0);
-    const T *C = nullptr, *D = nullptr, *d = nullptr;
-    T *Knu = nullptr, *knu = nullptr, *nu = nullptr;
-    EqItem() = default;
-    __device__ EqItem(const LqrProblem<T>& prob, const LqrSolution<T>& sol,
-                      size_t i) {
-        const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
-        n_h = prob.n_h;
-        eps = prob.eps;
-        C = prob.C + i * (horizon - 1) * n_h * n_x;
-        D = prob.D + i * (horizon - 1) * n_h * n_u;
-        d = prob.d + i * (horizon - 1) * n_h;
-        Knu = sol.Knu + i * (horizon - 1) * n_h * n_x;
-        knu = sol.knu + i * (horizon - 1) * n_h;
-        nu = sol.nu + i * (horizon - 1) * n_h;
-    }
-};
-
-// Scratch (in T) needed by RiccatiBackwardItem; also enough for
-// RiccatiLinearBackwardItem. PA[n_x*n_x] PB[n_x*n_u] lin[n_x] Rext[n_ext*n_ext]
-// W[n_ext*(n_x+1)] Ws[n_ext*(n_x+1)]
+// Scratch (in T) needed by RiccatiBackwardSingle; also enough for
+// RiccatiLinearBackwardSingle. PA[n_x*n_x] PB[n_x*n_u] lin[n_x]
+// Rext[n_ext*n_ext] W[n_ext*(n_x+1)] Ws[n_ext*(n_x+1)]
 __host__ __device__ inline size_t RiccatiScratchSize(int n_x, int n_u,
                                                      int n_ext) {
     return static_cast<size_t>(n_x) * n_x + static_cast<size_t>(n_x) * n_u +
@@ -81,15 +30,15 @@ __host__ __device__ inline size_t RiccatiScratchSize(int n_x, int n_u,
 
 // Backward pass: Ku, ku, P, p (and Knu, knu). With `fac` != nullptr the factor
 // of R' / R_ext of stage k is kept at fac + k*n_ext*n_ext (pivots at piv +
-// k*n_ext) for RiccatiLinearBackwardItem; otherwise it is built in scratch and
-// `piv` needs room for n_ext ints (has_eq only).
+// k*n_ext) for RiccatiLinearBackwardSingle; otherwise it is built in scratch
+// and `piv` needs room for n_ext ints (has_eq only).
 template <class T, bool has_eq>
-__device__ void RiccatiBackwardItem(const LqrProblem<T>& prob,
-                                    const Item<T>& item, const EqItem<T>& eq,
-                                    T* scr, T* fac, int* piv) {
+__device__ void RiccatiBackwardSingle(const LqrProblemSingle<T>& prob,
+                                      const LqrSolutionSingle<T>& sol, T* scr,
+                                      T* fac, int* piv) {
     const int tid = threadIdx.x, n_threads = blockDim.x;
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_h = has_eq ? eq.n_h : 0;
+              n_h = has_eq ? prob.n_h : 0;
     const int n_ext = n_u + n_h, n_cols = n_x + 1;
     const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
                  sz_xu = static_cast<size_t>(n_x) * n_u,
@@ -107,56 +56,56 @@ __device__ void RiccatiBackwardItem(const LqrProblem<T>& prob,
     T* Ws = W + static_cast<size_t>(n_ext) * n_cols;
 
     for (int idx = tid; idx < static_cast<int>(sz_xx); idx += n_threads)
-        item.P[(horizon - 1) * sz_xx + idx] =
-            item.Q[(horizon - 1) * sz_xx + idx];
+        sol.P[(horizon - 1) * sz_xx + idx] =
+            prob.Q[(horizon - 1) * sz_xx + idx];
     for (int idx = tid; idx < n_x; idx += n_threads)
-        item.p[(horizon - 1) * n_x + idx] = item.q[(horizon - 1) * n_x + idx];
+        sol.p[(horizon - 1) * n_x + idx] = prob.q[(horizon - 1) * n_x + idx];
     __syncthreads();
 
     for (int k = (horizon - 1) - 1; k >= 0; --k) {
-        const T* Ak = item.A + k * sz_xx;
-        const T* Bk = item.B + k * sz_xu;
-        const T* Pn = item.P + (k + 1) * sz_xx;
-        T* Pk = item.P + k * sz_xx;
-        T* pk = item.p + k * n_x;
+        const T* Ak = prob.A + k * sz_xx;
+        const T* Bk = prob.B + k * sz_xu;
+        const T* Pn = sol.P + (k + 1) * sz_xx;
+        T* Pk = sol.P + k * sz_xx;
+        T* pk = sol.p + k * n_x;
         T* Rext = fac ? fac + k * sz_ee : Rs;
         int* pv = fac ? piv + static_cast<size_t>(k) * n_ext : piv;
 
         Gemm<false, false>(n_x, n_x, n_x, Pn, n_x, Ak, n_x, PA, n_x, false);
         Gemm<false, false>(n_x, n_u, n_x, Pn, n_x, Bk, n_u, PB, n_u, false);
         for (int idx = tid; idx < n_x; idx += n_threads)
-            lin[idx] = item.p[(k + 1) * n_x + idx];
+            lin[idx] = sol.p[(k + 1) * n_x + idx];
         __syncthreads();
-        Gemm<false, false>(n_x, 1, n_x, Pn, n_x, item.b + k * n_x, 1, lin, 1,
+        Gemm<false, false>(n_x, 1, n_x, Pn, n_x, prob.b + k * n_x, 1, lin, 1,
                            true);
 
         for (int idx = tid; idx < static_cast<int>(sz_xx); idx += n_threads)
-            Pk[idx] = item.Q[k * sz_xx + idx];
+            Pk[idx] = prob.Q[k * sz_xx + idx];
         for (int idx = tid; idx < n_x; idx += n_threads)
-            pk[idx] = item.q[k * n_x + idx];
+            pk[idx] = prob.q[k * n_x + idx];
         for (int idx = tid; idx < n_ext * n_ext; idx += n_threads) {
             const int a = idx / n_ext, c = idx % n_ext;
             T v;
             if (a < n_u && c < n_u)
-                v = item.R[k * sz_uu + a * n_u + c] +
+                v = prob.R[k * sz_uu + a * n_u + c] +
                     (a == c ? prob.gamma : T(0));
             else if (a < n_u)
-                v = eq.D[k * sz_hu + (c - n_u) * n_u + a];
+                v = prob.D[k * sz_hu + (c - n_u) * n_u + a];
             else if (c < n_u)
-                v = eq.D[k * sz_hu + (a - n_u) * n_u + c];
+                v = prob.D[k * sz_hu + (a - n_u) * n_u + c];
             else
-                v = (a == c) ? -eq.eps : T(0);
+                v = (a == c) ? -prob.eps : T(0);
             Rext[idx] = v;
         }
         for (int idx = tid; idx < n_ext * n_cols; idx += n_threads) {
             const int a = idx / n_cols, c = idx % n_cols;
             T v;
             if (a < n_u)
-                v = (c < n_x) ? item.S[k * sz_ux + a * n_x + c]
-                              : item.r[k * n_u + a];
+                v = (c < n_x) ? prob.S[k * sz_ux + a * n_x + c]
+                              : prob.r[k * n_u + a];
             else
-                v = (c < n_x) ? eq.C[k * sz_hx + (a - n_u) * n_x + c]
-                              : eq.d[k * n_h + (a - n_u)];
+                v = (c < n_x) ? prob.C[k * sz_hx + (a - n_u) * n_x + c]
+                              : prob.d[k * n_h + (a - n_u)];
             W[idx] = v;
         }
         __syncthreads();
@@ -190,14 +139,14 @@ __device__ void RiccatiBackwardItem(const LqrProblem<T>& prob,
             W[idx] = v;
             if (c < n_x) {
                 if (a < n_u)
-                    item.Ku[k * sz_ux + a * n_x + c] = v;
+                    sol.Ku[k * sz_ux + a * n_x + c] = v;
                 else
-                    eq.Knu[k * sz_hx + (a - n_u) * n_x + c] = v;
+                    sol.Knu[k * sz_hx + (a - n_u) * n_x + c] = v;
             } else {
                 if (a < n_u)
-                    item.ku[k * n_u + a] = v;
+                    sol.ku[k * n_u + a] = v;
                 else
-                    eq.knu[k * n_h + (a - n_u)] = v;
+                    sol.knu[k * n_h + (a - n_u)] = v;
             }
         }
         __syncthreads();
@@ -219,18 +168,18 @@ __device__ void RiccatiBackwardItem(const LqrProblem<T>& prob,
 }
 
 // Backward pass for the linear terms only (p, ku, knu), reusing P, Ku, Knu and
-// the per-stage factors stored by a previous RiccatiBackwardItem with the same
-// Q, R, S (only q, r changed). Uses S_ext^T k_ext = K_ext^T r_ext (from S_ext =
-// -R_ext K_ext, R_ext symmetric):
+// the per-stage factors stored by a previous RiccatiBackwardSingle with the
+// same Q, R, S (only q, r changed). Uses S_ext^T k_ext = K_ext^T r_ext (from
+// S_ext = -R_ext K_ext, R_ext symmetric):
 //   p_k = q_k + A^T lin + K_ext^T r_ext,  k_ext = -R_ext^{-1} r_ext.
 template <class T, bool has_eq>
-__device__ void RiccatiLinearBackwardItem(const LqrProblem<T>& prob,
-                                          const Item<T>& item,
-                                          const EqItem<T>& eq, T* scr,
-                                          const T* fac, const int* piv) {
+__device__ void RiccatiLinearBackwardSingle(const LqrProblemSingle<T>& prob,
+                                            const LqrSolutionSingle<T>& sol,
+                                            T* scr, const T* fac,
+                                            const int* piv) {
     const int tid = threadIdx.x, n_threads = blockDim.x;
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_h = has_eq ? eq.n_h : 0;
+              n_h = has_eq ? prob.n_h : 0;
     const int n_ext = n_u + n_h;
     const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
                  sz_xu = static_cast<size_t>(n_x) * n_u,
@@ -243,24 +192,24 @@ __device__ void RiccatiLinearBackwardItem(const LqrProblem<T>& prob,
     T* kext = rext + n_ext;
 
     for (int idx = tid; idx < n_x; idx += n_threads)
-        item.p[(horizon - 1) * n_x + idx] = item.q[(horizon - 1) * n_x + idx];
+        sol.p[(horizon - 1) * n_x + idx] = prob.q[(horizon - 1) * n_x + idx];
     __syncthreads();
 
     for (int k = (horizon - 1) - 1; k >= 0; --k) {
-        const T* Ak = item.A + k * sz_xx;
-        const T* Bk = item.B + k * sz_xu;
-        const T* Pn = item.P + (k + 1) * sz_xx;
-        T* pk = item.p + k * n_x;
+        const T* Ak = prob.A + k * sz_xx;
+        const T* Bk = prob.B + k * sz_xu;
+        const T* Pn = sol.P + (k + 1) * sz_xx;
+        T* pk = sol.p + k * n_x;
 
         for (int idx = tid; idx < n_x; idx += n_threads)
-            lin[idx] = item.p[(k + 1) * n_x + idx];
+            lin[idx] = sol.p[(k + 1) * n_x + idx];
         for (int idx = tid; idx < n_x; idx += n_threads)
-            pk[idx] = item.q[k * n_x + idx];
+            pk[idx] = prob.q[k * n_x + idx];
         for (int idx = tid; idx < n_ext; idx += n_threads)
             rext[idx] =
-                idx < n_u ? item.r[k * n_u + idx] : eq.d[k * n_h + idx - n_u];
+                idx < n_u ? prob.r[k * n_u + idx] : prob.d[k * n_h + idx - n_u];
         __syncthreads();
-        Gemm<false, false>(n_x, 1, n_x, Pn, n_x, item.b + k * n_x, 1, lin, 1,
+        Gemm<false, false>(n_x, 1, n_x, Pn, n_x, prob.b + k * n_x, 1, lin, 1,
                            true);  // lin = P b + p
         Gemm<true, false>(n_x, 1, n_x, Ak, n_x, lin, 1, pk, 1,
                           true);  // q' = q + A^T lin
@@ -280,16 +229,16 @@ __device__ void RiccatiLinearBackwardItem(const LqrProblem<T>& prob,
         for (int idx = tid; idx < n_ext; idx += n_threads) {
             const T v = -kext[idx];
             if (idx < n_u)
-                item.ku[k * n_u + idx] = v;
+                sol.ku[k * n_u + idx] = v;
             else
-                eq.knu[k * n_h + idx - n_u] = v;
+                sol.knu[k * n_h + idx - n_u] = v;
         }
         __syncthreads();
 
-        Gemm<true, false>(n_x, 1, n_u, item.Ku + k * sz_ux, n_x, rext, 1, pk, 1,
+        Gemm<true, false>(n_x, 1, n_u, sol.Ku + k * sz_ux, n_x, rext, 1, pk, 1,
                           true);  // p_k += Ku^T r'
         if constexpr (has_eq)
-            Gemm<true, false>(n_x, 1, n_h, eq.Knu + k * sz_hx, n_x, rext + n_u,
+            Gemm<true, false>(n_x, 1, n_h, sol.Knu + k * sz_hx, n_x, rext + n_u,
                               1, pk, 1, true);  // += Knu^T d
     }
 }
@@ -297,51 +246,51 @@ __device__ void RiccatiLinearBackwardItem(const LqrProblem<T>& prob,
 // Forward pass from dx_0 = 0, then mu_k = P_k dx_k + p_k (and nu_k = Knu_k dx_k
 // + knu_k).
 template <class T, bool has_eq>
-__device__ void RiccatiForwardItem(const LqrProblem<T>& prob,
-                                   const Item<T>& item, const EqItem<T>& eq) {
+__device__ void RiccatiForwardSingle(const LqrProblemSingle<T>& prob,
+                                     const LqrSolutionSingle<T>& sol) {
     const int tid = threadIdx.x, n_threads = blockDim.x;
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_h = has_eq ? eq.n_h : 0;
+              n_h = has_eq ? prob.n_h : 0;
     const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
                  sz_xu = static_cast<size_t>(n_x) * n_u,
                  sz_ux = static_cast<size_t>(n_u) * n_x,
                  sz_hx = static_cast<size_t>(n_h) * n_x;
 
-    for (int idx = tid; idx < n_x; idx += n_threads) item.dx[idx] = T(0);
+    for (int idx = tid; idx < n_x; idx += n_threads) sol.dx[idx] = T(0);
     __syncthreads();
     for (int k = 0; k < (horizon - 1); ++k) {
-        T* dxk = item.dx + k * n_x;
-        T* dxn = item.dx + (k + 1) * n_x;
-        T* duk = item.du + k * n_u;
+        T* dxk = sol.dx + k * n_x;
+        T* dxn = sol.dx + (k + 1) * n_x;
+        T* duk = sol.du + k * n_u;
         for (int idx = tid; idx < n_u; idx += n_threads)
-            duk[idx] = item.ku[k * n_u + idx];
+            duk[idx] = sol.ku[k * n_u + idx];
         if constexpr (has_eq) {
             for (int idx = tid; idx < n_h; idx += n_threads)
-                eq.nu[k * n_h + idx] = eq.knu[k * n_h + idx];
+                sol.nu[k * n_h + idx] = sol.knu[k * n_h + idx];
         }
         for (int idx = tid; idx < n_x; idx += n_threads)
-            dxn[idx] = item.b[k * n_x + idx];
+            dxn[idx] = prob.b[k * n_x + idx];
         __syncthreads();
-        Gemm<false, false>(n_u, 1, n_x, item.Ku + k * sz_ux, n_x, dxk, 1, duk,
-                           1, true);
-        if constexpr (has_eq)
-            Gemm<false, false>(n_h, 1, n_x, eq.Knu + k * sz_hx, n_x, dxk, 1,
-                               eq.nu + k * n_h, 1, true);
-        Gemm<false, false>(n_x, 1, n_x, item.A + k * sz_xx, n_x, dxk, 1, dxn, 1,
+        Gemm<false, false>(n_u, 1, n_x, sol.Ku + k * sz_ux, n_x, dxk, 1, duk, 1,
                            true);
-        Gemm<false, false>(n_x, 1, n_u, item.B + k * sz_xu, n_u, duk, 1, dxn, 1,
+        if constexpr (has_eq)
+            Gemm<false, false>(n_h, 1, n_x, sol.Knu + k * sz_hx, n_x, dxk, 1,
+                               sol.nu + k * n_h, 1, true);
+        Gemm<false, false>(n_x, 1, n_x, prob.A + k * sz_xx, n_x, dxk, 1, dxn, 1,
+                           true);
+        Gemm<false, false>(n_x, 1, n_u, prob.B + k * sz_xu, n_u, duk, 1, dxn, 1,
                            true);
     }
 
     for (int idx = tid; idx < horizon * n_x; idx += n_threads)
-        item.mu[idx] = item.p[idx];
+        sol.mu[idx] = sol.p[idx];
     __syncthreads();
     for (int k = 0; k < horizon; ++k)
-        Gemm<false, false>(n_x, 1, n_x, item.P + k * sz_xx, n_x,
-                           item.dx + k * n_x, 1, item.mu + k * n_x, 1, true);
+        Gemm<false, false>(n_x, 1, n_x, sol.P + k * sz_xx, n_x,
+                           sol.dx + k * n_x, 1, sol.mu + k * n_x, 1, true);
 }
 
-}  // namespace cuda_detail
+}  // namespace cuda
 }  // namespace diffsqp
 
-#endif  // SRC_CUDA_RICCATI_ITEM_CUH_
+#endif  // SRC_CUDA_RICCATI_SINGLE_CUH_

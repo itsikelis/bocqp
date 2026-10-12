@@ -6,11 +6,65 @@
 #include <cmath>
 #include <limits>
 
-#include "cpu/riccati_item.h"
+#include "cpu/riccati_single.h"
 #include "diffsqp/qp.h"
 
 namespace diffsqp {
-namespace cpu_detail {
+namespace cpu {
+
+// Item / EqItem are kept only for the ADMM helpers below, until ADMM moves to
+// LqrProblem::AtBatchIdx / LqrSolution::AtBatchIdx.
+// Per-item views into the batch-major problem / solution arrays.
+template <class T>
+struct Item {
+    const T *A, *B, *b, *Q, *q, *R, *r, *S;
+    T *dx, *du, *Ku, *ku, *P, *p, *mu;
+    Item(const LqrProblem<T>& prob, const LqrSolution<T>& sol, size_t i) {
+        const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
+        A = prob.A + i * (horizon - 1) * n_x * n_x;
+        B = prob.B + i * (horizon - 1) * n_x * n_u;
+        b = prob.b + i * (horizon - 1) * n_x;
+
+        Q = prob.Q + i * horizon * n_x * n_x;
+        q = prob.q + i * horizon * n_x;
+        R = prob.R + i * (horizon - 1) * n_u * n_u;
+        r = prob.r + i * (horizon - 1) * n_u;
+        S = prob.S + i * (horizon - 1) * n_u * n_x;
+
+        dx = sol.dx + i * horizon * n_x;
+        du = sol.du + i * (horizon - 1) * n_u;
+
+        Ku = sol.Ku + i * (horizon - 1) * n_u * n_x;
+        ku = sol.ku + i * (horizon - 1) * n_u;
+
+        P = sol.P + i * horizon * n_x * n_x;
+        p = sol.p + i * horizon * n_x;
+
+        mu = sol.mu + i * horizon * n_x;
+    }
+};
+
+// Per-item views of the equality-constraint data; empty (n_h = 0) for the
+// typical recursion.
+template <class T>
+struct EqItem {
+    int n_h = 0;
+    T eps = T(0);
+    const T *C = nullptr, *D = nullptr, *d = nullptr;
+    T *Knu = nullptr, *knu = nullptr, *nu = nullptr;
+    EqItem() = default;
+    EqItem(const LqrProblem<T>& prob, const LqrSolution<T>& sol, size_t i) {
+        const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
+        n_h = prob.n_h;
+        eps = prob.eps;
+        C = prob.C + i * (horizon - 1) * n_h * n_x;
+        D = prob.D + i * (horizon - 1) * n_h * n_u;
+        d = prob.d + i * (horizon - 1) * n_h;
+        Knu = sol.Knu + i * (horizon - 1) * n_h * n_x;
+        knu = sol.knu + i * (horizon - 1) * n_h;
+        nu = sol.nu + i * (horizon - 1) * n_h;
+    }
+};
 
 // Per-item views of the inequality data.
 template <class T>
@@ -210,7 +264,7 @@ Stationarity<T> QpStationarity(const LqrProblem<T>& prob, const Item<T>& nom,
     return out;
 }
 
-}  // namespace cpu_detail
+}  // namespace cpu
 }  // namespace diffsqp
 
 #endif  // SRC_CPU_QP_ITEM_H_

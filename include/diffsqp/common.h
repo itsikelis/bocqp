@@ -1,13 +1,27 @@
 #ifndef DIFFSQP_COMMON_H_
 #define DIFFSQP_COMMON_H_
 
+#include <cstddef>
+
+// Marks functions callable from both host and device code; empty when the
+// header is compiled without nvcc.
+#ifdef __CUDACC__
+#define DIFFSQP_HD __host__ __device__
+#else
+#define DIFFSQP_HD
+#endif
+
 namespace diffsqp {
 
 // All arrays are contiguous, batch-major, row-major.
 // Stage k = horizon is the terminal stage (only Q, q are used there).
 
+// is_batched = true : the arrays hold n_batch items (the public API).
+// is_batched = false: a single item, obtained with AtBatchIdx(); n_batch = 1
+// and the pointers address that item only.
+
 // ---- LQR, optionally with stage state-control equality constraints
-template <class T>
+template <class T, bool is_batched = true>
 struct LqrProblem {
     int n_batch, horizon, n_x, n_u;
     // Dynamics
@@ -30,9 +44,35 @@ struct LqrProblem {
     const T* D = nullptr;  // [n_batch, horizon-1, n_h, n_u]
     const T* d = nullptr;  // [n_batch, horizon-1, n_h]
     T eps = T(0);          // dual regularization of the extended KKT system
+
+    // View of batch item i.
+    DIFFSQP_HD LqrProblem<T, false> AtBatchIdx(size_t i) const {
+        static_assert(is_batched, "AtBatchIdx on a single-item problem");
+        const size_t H = horizon, nx = n_x, nu = n_u, nh = n_h;
+        LqrProblem<T, false> s{};
+        s.n_batch = 1;
+        s.horizon = horizon;
+        s.n_x = n_x;
+        s.n_u = n_u;
+        s.A = A + i * (H - 1) * nx * nx;
+        s.B = B + i * (H - 1) * nx * nu;
+        s.b = b + i * (H - 1) * nx;
+        s.Q = Q + i * H * nx * nx;
+        s.q = q + i * H * nx;
+        s.R = R + i * (H - 1) * nu * nu;
+        s.r = r + i * (H - 1) * nu;
+        s.S = S + i * (H - 1) * nu * nx;
+        s.gamma = gamma;
+        s.n_h = n_h;
+        s.C = C + i * (H - 1) * nh * nx;
+        s.D = D + i * (H - 1) * nh * nu;
+        s.d = d + i * (H - 1) * nh;
+        s.eps = eps;
+        return s;
+    }
 };
 
-template <class T>
+template <class T, bool is_batched = true>
 struct LqrSolution {
     T* dx;  // [n_batch, horizon, n_x]
     T* du;  // [n_batch, horizon-1, n_u]
@@ -45,7 +85,32 @@ struct LqrSolution {
     T* Knu = nullptr;  // [n_batch, horizon-1, n_h, n_x]
     T* knu = nullptr;  // [n_batch, horizon-1, n_h]
     T* nu = nullptr;   // [n_batch, horizon-1, n_h]
+
+    // View of batch item i; the dimensions are taken from `prob`.
+    DIFFSQP_HD LqrSolution<T, false> AtBatchIdx(const LqrProblem<T>& prob,
+                                                size_t i) const {
+        static_assert(is_batched, "AtBatchIdx on a single-item solution");
+        const size_t H = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
+                     n_h = prob.n_h;
+        LqrSolution<T, false> s{};
+        s.dx = dx + i * H * n_x;
+        s.du = du + i * (H - 1) * n_u;
+        s.Ku = Ku + i * (H - 1) * n_u * n_x;
+        s.ku = ku + i * (H - 1) * n_u;
+        s.P = P + i * H * n_x * n_x;
+        s.p = p + i * H * n_x;
+        s.mu = mu + i * H * n_x;
+        s.Knu = Knu + i * (H - 1) * n_h * n_x;
+        s.knu = knu + i * (H - 1) * n_h;
+        s.nu = nu + i * (H - 1) * n_h;
+        return s;
+    }
 };
+
+template <class T>
+using LqrProblemSingle = LqrProblem<T, false>;
+template <class T>
+using LqrSolutionSingle = LqrSolution<T, false>;
 
 }  // namespace diffsqp
 

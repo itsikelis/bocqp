@@ -1,9 +1,9 @@
-#include "cpu/riccati_item.h"
+#include "cpu/riccati_single.h"
 #include "diffsqp/riccati.h"
 #include "eq_check.h"
 
 namespace diffsqp {
-namespace cpu_detail {
+namespace cpu {
 namespace {
 
 template <class T, bool has_eq>
@@ -15,30 +15,29 @@ void Run(const LqrProblem<T>& prob, const LqrSolution<T>& sol) {
 
 #pragma omp for schedule(static)
         for (int bi = 0; bi < prob.n_batch; ++bi) {
-            const Item<T> item(prob, sol, static_cast<size_t>(bi));
-            EqItem<T> eq;
-            if constexpr (has_eq)
-                eq = EqItem<T>(prob, sol, static_cast<size_t>(bi));
-            RiccatiBackwardItem<T, has_eq>(prob, item, eq, w);
-            RiccatiForwardItem<T, has_eq>(prob, item, eq);
+            const size_t i = bi;
+            const LqrProblemSingle<T> prob_i = prob.AtBatchIdx(i);
+            const LqrSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
+            RiccatiBackwardSingle<T, has_eq>(prob_i, sol_i, w);
+            RiccatiForwardSingle<T, has_eq>(prob_i, sol_i);
         }
     }
 }
 
 }  // namespace
-}  // namespace cpu_detail
+}  // namespace cpu
 
 // Typical Riccati recursion (no constraints), Cholesky on R'.
 template <class T>
 void RiccatiCpu(const LqrProblem<T>& prob, const LqrSolution<T>& sol) {
-    cpu_detail::Run<T, false>(prob, sol);
+    cpu::Run<T, false>(prob, sol);
 }
 
 // Equality-constrained recursion: LU on [R' D^T; D -eps I].
 template <class T>
 void RiccatiEqCpu(const LqrProblem<T>& prob, const LqrSolution<T>& sol) {
     CheckEq(prob, sol);
-    cpu_detail::Run<T, true>(prob, sol);
+    cpu::Run<T, true>(prob, sol);
 }
 
 #define DIFFSQP_INST(T)                                                       \

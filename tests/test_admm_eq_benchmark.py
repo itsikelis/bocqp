@@ -28,6 +28,7 @@ import diffsqp
 import problems
 
 METHODS = ("eq_lqr", "normal_lqr")
+KKT_EPS = 1e-8  # dual regularization of the extended KKT system
 
 
 def fold_equalities(prob, cons):
@@ -71,19 +72,25 @@ def make_inputs(dims, seed, dtype, device):
     return {"eq_lqr": {**prob, **cons}, "normal_lqr": {**lqr, **folded}}
 
 
-def timed_solve(inputs, settings):
+def timed_solve(inputs, settings, eps):
     sync = inputs["A"].is_cuda
     if sync:
         torch.cuda.synchronize()
     t0 = time.perf_counter()
-    out = diffsqp.admm_solve(**inputs, settings=settings)
+    out = diffsqp.admm_solve(**inputs, settings=settings, eps=eps)
     if sync:
         torch.cuda.synchronize()
     return out, time.perf_counter() - t0
 
 
 def run_benchmark(
-    dims, n_runs, settings, dtype=torch.float64, device="cpu", seed=0
+    dims,
+    n_runs,
+    settings,
+    dtype=torch.float64,
+    device="cpu",
+    seed=0,
+    eps=KKT_EPS,
 ):
     """Solves `n_runs` random batches with both methods.
 
@@ -96,7 +103,7 @@ def run_benchmark(
     # Warm-up: CUDA context / kernel loading and allocator caches.
     warm = make_inputs(dims, seed - 1, dtype, device)
     for m in METHODS:
-        timed_solve(warm[m], settings)
+        timed_solve(warm[m], settings, eps)
 
     keys = ("iters", "max_iters", "time", "solved")
     res = {m: {k: [] for k in keys} for m in METHODS}
@@ -105,7 +112,7 @@ def run_benchmark(
         inputs = make_inputs(dims, seed + 2 * run, dtype, device)
         # Alternate the order so neither method systematically runs first.
         for m in METHODS if run % 2 == 0 else METHODS[::-1]:
-            out, t = timed_solve(inputs[m], settings)
+            out, t = timed_solve(inputs[m], settings, eps)
             res[m]["iters"].append(int(out["iters"].sum()))
             res[m]["max_iters"].append(int(out["iters"].max()))
             res[m]["time"].append(t)
@@ -117,7 +124,7 @@ def run_benchmark(
     return res
 
 
-def report(dims, res, settings, dtype, device):
+def report(dims, res, settings, dtype, device, eps=KKT_EPS):
     """Prints the median results over runs; returns {method: (iters, time)}."""
     n_batch, horizon, n_x, n_u, n_h, n_c = dims
     n_runs = len(res[METHODS[0]]["time"])
@@ -126,7 +133,7 @@ def report(dims, res, settings, dtype, device):
         f" batch={n_batch} horizon={horizon} n_x={n_x} n_u={n_u}"
         f" n_h={n_h} n_c={n_c} runs={n_runs}"
         f" rho={settings.rho_strategy} lqr={settings.lqr_mode}"
-        f" tol={settings.eps_abs:g} kkt_eps={settings.eps:g}",
+        f" tol={settings.eps_abs:g} kkt_eps={eps:g}",
         # Medians over runs. The batch runs until its slowest item stops, so
         # max iters/item drives the wall time on the GPU.
         f"{'method':>12} {'total iters':>12} {'iters/item':>11}"
@@ -195,12 +202,12 @@ def main():
         max_iter=SETTINGS.max_iter,
         rho_strategy=a.rho,
         lqr_mode=a.lqr_mode,
-        eps=1e-3 if dtype == torch.float32 else SETTINGS.eps,
     )
+    kkt_eps = 1e-3 if dtype == torch.float32 else KKT_EPS
     res = run_benchmark(
-        tuple(a.dims), a.runs, settings, dtype, a.device, seed=a.seed
+        tuple(a.dims), a.runs, settings, dtype, a.device, a.seed, kkt_eps
     )
-    report(tuple(a.dims), res, settings, dtype, a.device)
+    report(tuple(a.dims), res, settings, dtype, a.device, kkt_eps)
 
 
 if __name__ == "__main__":

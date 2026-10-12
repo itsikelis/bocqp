@@ -8,7 +8,7 @@
 #include "eq_check.h"
 
 namespace diffsqp {
-namespace cpu_detail {
+namespace cpu {
 namespace {
 
 template <class T>
@@ -156,6 +156,8 @@ void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
             const Item<T> nom(prob, sol, i), item(aug_prob, sol, i);
             EqItem<T> eq;
             if constexpr (has_eq) eq = EqItem<T>(prob, sol, i);
+            const LqrProblemSingle<T> aug_i = aug_prob.AtBatchIdx(i);
+            const LqrSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
             const IneqItem<T> c(cons, prob, i);
             const AugBuffers<T> aug = aug_all.ForItem(prob, i);
             T *z = st.z + i * n_rows, *rho = st.rho + i * n_rows,
@@ -186,11 +188,11 @@ void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
                               du_prev.data(), aug);
 
                 if (rho_changed || s.lqr_mode == LqrMode::kFull)
-                    RiccatiBackwardItem<T, has_eq>(aug_prob, item, eq, w);
+                    RiccatiBackwardSingle<T, has_eq>(aug_i, sol_i, w);
                 else
-                    RiccatiLinearBackwardItem<T, has_eq>(aug_prob, item, eq, w);
+                    RiccatiLinearBackwardSingle<T, has_eq>(aug_i, sol_i, w);
                 rho_changed = false;
-                RiccatiForwardItem<T, has_eq>(aug_prob, item, eq);
+                RiccatiForwardSingle<T, has_eq>(aug_i, sol_i);
 
                 ConstraintEval(prob, c, item.dx, item.du, tmp.data());
                 AdmmProjectUpdate(prob, item, eq, c, s, rho, z_prev.data(),
@@ -235,13 +237,13 @@ void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
 }
 
 }  // namespace
-}  // namespace cpu_detail
+}  // namespace cpu
 
 template <class T>
 void AdmmCpu(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
              const AdmmSettings<T>& s, const LqrSolution<T>& sol,
              const QpSolution<T>& qp, const AdmmState<T>& st) {
-    cpu_detail::Run<T, false>(prob, cons, s, sol, qp, st);
+    cpu::Run<T, false>(prob, cons, s, sol, qp, st);
 }
 
 template <class T>
@@ -249,7 +251,7 @@ void AdmmEqCpu(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
                const AdmmSettings<T>& s, const LqrSolution<T>& sol,
                const QpSolution<T>& qp, const AdmmState<T>& st) {
     CheckEq(prob, sol);
-    cpu_detail::Run<T, true>(prob, cons, s, sol, qp, st);
+    cpu::Run<T, true>(prob, cons, s, sol, qp, st);
 }
 
 #define DIFFSQP_INST(T)                                                       \

@@ -1,12 +1,12 @@
 #include <algorithm>
 
 #include "cuda/launch.cuh"
-#include "cuda/riccati_item.cuh"
+#include "cuda/riccati_single.cuh"
 #include "diffsqp/riccati.h"
 #include "eq_check.h"
 
 namespace diffsqp {
-namespace cuda_detail {
+namespace cuda {
 namespace {
 
 // One block per batch item. Scratch: RiccatiScratchSize T's, then n_ext pivots
@@ -16,17 +16,16 @@ __global__ void RiccatiKernel(LqrProblem<T> prob, LqrSolution<T> sol,
                               unsigned char* gscratch, size_t item_bytes) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
     const size_t i = blockIdx.x;
-    const Item<T> item(prob, sol, i);
-    EqItem<T> eq;
-    if constexpr (has_eq) eq = EqItem<T>(prob, sol, i);
-    const int n_ext = prob.n_u + eq.n_h;
+    const LqrProblemSingle<T> prob_i = prob.AtBatchIdx(i);
+    const LqrSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
+    const int n_ext = prob.n_u + (has_eq ? prob.n_h : 0);
 
     T* scr =
         reinterpret_cast<T*>(gscratch ? gscratch + i * item_bytes : smem_raw);
     int* piv = reinterpret_cast<int*>(
         scr + RiccatiScratchSize(prob.n_x, prob.n_u, n_ext));
-    RiccatiBackwardItem<T, has_eq>(prob, item, eq, scr, nullptr, piv);
-    RiccatiForwardItem<T, has_eq>(prob, item, eq);
+    RiccatiBackwardSingle<T, has_eq>(prob_i, sol_i, scr, nullptr, piv);
+    RiccatiForwardSingle<T, has_eq>(prob_i, sol_i);
 }
 
 template <class T, bool has_eq>
@@ -42,19 +41,19 @@ void Run(const LqrProblem<T>& prob, const LqrSolution<T>& sol, void* stream) {
 }
 
 }  // namespace
-}  // namespace cuda_detail
+}  // namespace cuda
 
 template <class T>
 void RiccatiCuda(const LqrProblem<T>& prob, const LqrSolution<T>& sol,
                  void* stream) {
-    cuda_detail::Run<T, false>(prob, sol, stream);
+    cuda::Run<T, false>(prob, sol, stream);
 }
 
 template <class T>
 void RiccatiEqCuda(const LqrProblem<T>& prob, const LqrSolution<T>& sol,
                    void* stream) {
     CheckEq(prob, sol);
-    cuda_detail::Run<T, true>(prob, sol, stream);
+    cuda::Run<T, true>(prob, sol, stream);
 }
 
 #define DIFFSQP_INST(T)                                                       \

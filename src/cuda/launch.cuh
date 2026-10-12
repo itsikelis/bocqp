@@ -8,7 +8,7 @@
 #include <cuda_runtime.h>
 
 namespace diffsqp {
-namespace cuda_detail {
+namespace cuda {
 
 inline void CudaCheck(cudaError_t e, const char* what) {
     if (e != cudaSuccess)
@@ -62,7 +62,7 @@ void LaunchPerItem(void (*kernel)(KArgs...), int n_batch, size_t item_bytes,
     CudaCheck(e, what);
 }
 
-}  // namespace cuda_detail
+}  // namespace cuda
 }  // namespace diffsqp
 
 #endif  // SRC_CUDA_LAUNCH_CUH_

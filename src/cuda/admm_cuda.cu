@@ -6,7 +6,7 @@
 #include "eq_check.h"
 
 namespace diffsqp {
-namespace cuda_detail {
+namespace cuda {
 namespace {
 
 // Batch-level global workspace (all arrays batch-major).
@@ -210,6 +210,8 @@ __global__ void AdmmKernel(LqrProblem<T> prob, LqrSolution<T> sol,
     const Item<T> nom(prob, sol, i), item(aug_prob, sol, i);
     EqItem<T> eq;
     if constexpr (has_eq) eq = EqItem<T>(prob, sol, i);
+    const LqrProblemSingle<T> aug_i = aug_prob.AtBatchIdx(i);
+    const LqrSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
     const int n_ext = n_u + eq.n_h;
     const IneqItem<T> c(cons, prob, i);
     const AugBuffers<T> aug = ws.aug.ForItem(prob, i);
@@ -256,12 +258,11 @@ __global__ void AdmmKernel(LqrProblem<T> prob, LqrSolution<T> sol,
 
         // 3: inner LQR
         if (rho_changed || s.lqr_mode == LqrMode::kFull)
-            RiccatiBackwardItem<T, has_eq>(aug_prob, item, eq, scr, fac, piv);
+            RiccatiBackwardSingle<T, has_eq>(aug_i, sol_i, scr, fac, piv);
         else
-            RiccatiLinearBackwardItem<T, has_eq>(aug_prob, item, eq, scr, fac,
-                                                 piv);
+            RiccatiLinearBackwardSingle<T, has_eq>(aug_i, sol_i, scr, fac, piv);
         rho_changed = false;
-        RiccatiForwardItem<T, has_eq>(aug_prob, item, eq);
+        RiccatiForwardSingle<T, has_eq>(aug_i, sol_i);
 
         // 4-5
         ConstraintEval(prob, c, item.dx, item.du, tmp);
@@ -336,13 +337,13 @@ void Run(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
 }
 
 }  // namespace
-}  // namespace cuda_detail
+}  // namespace cuda
 
 template <class T>
 void AdmmCuda(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
               const AdmmSettings<T>& s, const LqrSolution<T>& sol,
               const QpSolution<T>& qp, const AdmmState<T>& st, void* stream) {
-    cuda_detail::Run<T, false>(prob, cons, s, sol, qp, st, stream);
+    cuda::Run<T, false>(prob, cons, s, sol, qp, st, stream);
 }
 
 template <class T>
@@ -350,7 +351,7 @@ void AdmmEqCuda(const LqrProblem<T>& prob, const InequalityConstraints<T>& cons,
                 const AdmmSettings<T>& s, const LqrSolution<T>& sol,
                 const QpSolution<T>& qp, const AdmmState<T>& st, void* stream) {
     CheckEq(prob, sol);
-    cuda_detail::Run<T, true>(prob, cons, s, sol, qp, st, stream);
+    cuda::Run<T, true>(prob, cons, s, sol, qp, st, stream);
 }
 
 #define DIFFSQP_INST(T)                                                      \
