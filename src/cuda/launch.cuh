@@ -1,6 +1,7 @@
 #ifndef SRC_CUDA_LAUNCH_CUH_
 #define SRC_CUDA_LAUNCH_CUH_
-// Host-side launch helper for the one-block-per-batch-item kernels.
+// Launch helper for the one-block-per-batch-item kernels, and the device-side
+// access to the per-block scratch it sets up.
 #include <algorithm>
 #include <stdexcept>
 #include <string>
@@ -60,6 +61,14 @@ void LaunchPerItem(void (*kernel)(KArgs...), int n_batch, size_t item_bytes,
     const cudaError_t e = cudaGetLastError();
     if (gscratch) cudaFreeAsync(gscratch, stream);
     CudaCheck(e, what);
+}
+
+// This block's scratch slice of `item_bytes`, as laid out by LaunchPerItem:
+// dynamic shared memory, or the block's part of `gscratch` when that is set.
+__device__ inline void* BlockScratch(unsigned char* gscratch,
+                                     size_t item_bytes) {
+    extern __shared__ __align__(16) unsigned char smem_raw[];
+    return gscratch ? gscratch + blockIdx.x * item_bytes : smem_raw;
 }
 
 }  // namespace cuda

@@ -10,33 +10,22 @@
 // has_eq = false : typical recursion, Cholesky on R'.
 // has_eq = true  : stage equality constraints C dx + D du + d = 0, LU on R_ext
 // = [R' D^T; D -eps I].
-#include "diffsqp/common.h"
 #include "diffsqp/linalg_cuda.cuh"
+#include "diffsqp/riccati.h"
+#include "types/riccati_state.h"
 
 namespace diffsqp {
 namespace cuda {
 
 using cuda_la::Gemm;
 
-// Scratch (in T) needed by RiccatiBackwardSingle; also enough for
-// RiccatiLinearBackwardSingle. PA[n_x*n_x] PB[n_x*n_u] lin[n_x]
-// Rext[n_ext*n_ext] W[n_ext*(n_x+1)] Ws[n_ext*(n_x+1)]
-__host__ __device__ inline size_t RiccatiScratchSize(int n_x, int n_u,
-                                                     int n_ext) {
-    return static_cast<size_t>(n_x) * n_x + static_cast<size_t>(n_x) * n_u +
-           n_x + static_cast<size_t>(n_ext) * n_ext +
-           2 * static_cast<size_t>(n_ext) * (n_x + 1);
-}
-
-// Backward pass: Ku, ku, P, p (and Knu, knu). With `fac` != nullptr the factor
-// of R' / R_ext of stage k is kept at fac + k*n_ext*n_ext (pivots at piv +
-// k*n_ext) for RiccatiLinearBackwardSingle; otherwise it is built in scratch
-// and `piv` needs room for n_ext ints (has_eq only).
+// Backward pass: Ku, ku, P, p (and Knu, knu); keeps the stage factors in
+// `state` when state.fac != nullptr.
 template <class T, bool has_eq>
 __device__ void RiccatiBackwardSingle(const LqrParameters<T>& params,
                                       const LqrProblemSingle<T>& prob,
-                                      const LqrSolutionSingle<T>& sol, T* scr,
-                                      T* fac, int* piv) {
+                                      const LqrSolutionSingle<T>& sol,
+                                      const RiccatiState<T>& state) {
     const int tid = threadIdx.x, n_threads = blockDim.x;
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
               n_h = has_eq ? prob.n_h : 0;
@@ -49,12 +38,8 @@ __device__ void RiccatiBackwardSingle(const LqrParameters<T>& params,
                  sz_hu = static_cast<size_t>(n_h) * n_u,
                  sz_ee = static_cast<size_t>(n_ext) * n_ext;
 
-    T* PA = scr;
-    T* PB = PA + sz_xx;
-    T* lin = PB + sz_xu;
-    T* Rs = lin + n_x;
-    T* W = Rs + sz_ee;  // [S_ext | r_ext] -> overwritten by [K_ext | k_ext]
-    T* Ws = W + static_cast<size_t>(n_ext) * n_cols;
+    T *PA = state.PA, *PB = state.PB, *lin = state.lin, *W = state.W,
+      *Ws = state.Ws;
 
     for (int idx = tid; idx < static_cast<int>(sz_xx); idx += n_threads)
         sol.P[(horizon - 1) * sz_xx + idx] =
@@ -69,8 +54,9 @@ __device__ void RiccatiBackwardSingle(const LqrParameters<T>& params,
         const T* Pn = sol.P + (k + 1) * sz_xx;
         T* Pk = sol.P + k * sz_xx;
         T* pk = sol.p + k * n_x;
-        T* Rext = fac ? fac + k * sz_ee : Rs;
-        int* pv = fac ? piv + static_cast<size_t>(k) * n_ext : piv;
+        T* Rext = state.fac ? state.fac + k * sz_ee : state.Rext;
+        int* pv =
+            state.fac ? state.piv + static_cast<size_t>(k) * n_ext : state.piv;
 
         Gemm<false, false>(n_x, n_x, n_x, Pn, n_x, Ak, n_x, PA, n_x, false);
         Gemm<false, false>(n_x, n_u, n_x, Pn, n_x, Bk, n_u, PB, n_u, false);
@@ -169,15 +155,14 @@ __device__ void RiccatiBackwardSingle(const LqrParameters<T>& params,
 }
 
 // Backward pass for the linear terms only (p, ku, knu), reusing P, Ku, Knu and
-// the per-stage factors stored by a previous RiccatiBackwardSingle with the
-// same Q, R, S (only q, r changed). Uses S_ext^T k_ext = K_ext^T r_ext (from
-// S_ext = -R_ext K_ext, R_ext symmetric):
+// the per-stage factors stored in `state` (state.fac != nullptr) by a previous
+// RiccatiBackwardSingle with the same Q, R, S (only q, r changed). Uses S_ext^T
+// k_ext = K_ext^T r_ext (from S_ext = -R_ext K_ext, R_ext symmetric):
 //   p_k = q_k + A^T lin + K_ext^T r_ext,  k_ext = -R_ext^{-1} r_ext.
 template <class T, bool has_eq>
 __device__ void RiccatiLinearBackwardSingle(const LqrProblemSingle<T>& prob,
                                             const LqrSolutionSingle<T>& sol,
-                                            T* scr, const T* fac,
-                                            const int* piv) {
+                                            const RiccatiState<T>& state) {
     const int tid = threadIdx.x, n_threads = blockDim.x;
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
               n_h = has_eq ? prob.n_h : 0;
@@ -188,9 +173,11 @@ __device__ void RiccatiLinearBackwardSingle(const LqrProblemSingle<T>& prob,
                  sz_hx = static_cast<size_t>(n_h) * n_x,
                  sz_ee = static_cast<size_t>(n_ext) * n_ext;
 
-    T* lin = scr;
-    T* rext = lin + n_x;  // r_ext = [r'; d]
-    T* kext = rext + n_ext;
+    T* lin = state.lin;
+    T* rext = state.W;  // r_ext = [r'; d]
+    T* kext = state.Ws;
+    const T* fac = state.fac;
+    const int* piv = state.piv;
 
     for (int idx = tid; idx < n_x; idx += n_threads)
         sol.p[(horizon - 1) * n_x + idx] = prob.q[(horizon - 1) * n_x + idx];

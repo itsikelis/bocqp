@@ -1,6 +1,6 @@
 #ifndef DIFFSQP_ADMM_H_
 #define DIFFSQP_ADMM_H_
-#include "diffsqp/common.h"
+#include "diffsqp/riccati.h"
 #include "diffsqp/qp.h"
 
 namespace diffsqp {

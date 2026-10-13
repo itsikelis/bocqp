@@ -1,3 +1,5 @@
+#include <vector>
+
 #include "cpu/riccati_single.h"
 #include "diffsqp/riccati.h"
 #include "eq_check.h"
@@ -9,16 +11,19 @@ namespace {
 template <class T, bool has_eq>
 void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
          const LqrSolution<T>& sol) {
-    const int n_h = has_eq ? prob.n_h : 0;
+    const int n_x = prob.n_x, n_u = prob.n_u,
+              n_ext = n_u + (has_eq ? prob.n_h : 0);
 #pragma omp parallel
     {
-        RiccatiWork<T, has_eq> w(prob.horizon, prob.n_x, prob.n_u, n_h);
+        std::vector<unsigned char> slice(
+            RiccatiState<T>::Bytes(n_x, n_u, n_ext, has_eq));
+        const RiccatiState<T> state(slice.data(), n_x, n_u, n_ext);
 
 #pragma omp for schedule(static)
         for (size_t i = 0; i < prob.n_batch; ++i) {
             const LqrProblemSingle<T> prob_i = prob.AtBatchIdx(i);
             const LqrSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
-            RiccatiBackwardSingle<T, has_eq>(params, prob_i, sol_i, w);
+            RiccatiBackwardSingle<T, has_eq>(params, prob_i, sol_i, state);
             RiccatiForwardSingle<T, has_eq>(prob_i, sol_i);
         }
     }

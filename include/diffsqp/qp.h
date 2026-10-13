@@ -4,7 +4,7 @@
 
 // Method-agnostic pieces of the constrained QP subproblem (solver_math.tex,
 // Sec. 2), shared by every inequality method (ADMM now, interior point later).
-// Same layout rules as common.h.
+// Same layout rules as riccati.h.
 
 namespace diffsqp {
 

@@ -2,7 +2,7 @@
 #define SRC_EQ_CHECK_H_
 #include <stdexcept>
 
-#include "diffsqp/common.h"
+#include "diffsqp/riccati.h"
 
 namespace diffsqp {
 

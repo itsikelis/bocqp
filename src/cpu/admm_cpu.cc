@@ -146,7 +146,13 @@ void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
 
 #pragma omp parallel
     {
-        RiccatiWork<T, has_eq> w(prob.horizon, prob.n_x, prob.n_u, n_h);
+        const int n_ext = static_cast<int>(n_u) + n_h;
+        std::vector<unsigned char> riccati_slice(
+            RiccatiState<T>::Bytes(n_x, n_u, n_ext, false));
+        std::vector<T> riccati_fac((H - 1) * n_ext * n_ext);
+        std::vector<int> riccati_piv((H - 1) * n_ext);
+        const RiccatiState<T> state(riccati_slice.data(), n_x, n_u, n_ext,
+                                    riccati_fac.data(), riccati_piv.data());
         std::vector<T> dx_prev(H * n_x), du_prev((H - 1) * n_u),
             mu_prev(H * n_x), nu_prev((H - 1) * n_h), z_prev(H * n_c),
             tmp(H * n_c);
@@ -189,9 +195,10 @@ void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
                               du_prev.data(), aug);
 
                 if (rho_changed || s.lqr_mode == LqrMode::kFull)
-                    RiccatiBackwardSingle<T, has_eq>(params, aug_i, sol_i, w);
+                    RiccatiBackwardSingle<T, has_eq>(params, aug_i, sol_i,
+                                                     state);
                 else
-                    RiccatiLinearBackwardSingle<T, has_eq>(aug_i, sol_i, w);
+                    RiccatiLinearBackwardSingle<T, has_eq>(aug_i, sol_i, state);
                 rho_changed = false;
                 RiccatiForwardSingle<T, has_eq>(aug_i, sol_i);
 

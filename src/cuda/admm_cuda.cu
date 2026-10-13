@@ -202,7 +202,6 @@ __global__ void AdmmKernel(LqrParameters<T> params, LqrProblem<T> prob,
                            AdmmSettings<T> s, QpSolution<T> qp, AdmmState<T> st,
                            AdmmWorkspace<T> ws, unsigned char* gscratch,
                            size_t item_bytes) {
-    extern __shared__ __align__(16) unsigned char smem_raw[];
     const size_t i = blockIdx.x;
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
               n_c = cons.n_c, n_rows = horizon * n_c;
@@ -228,8 +227,8 @@ __global__ void AdmmKernel(LqrParameters<T> params, LqrProblem<T> prob,
     T* nu_prev = ws.nu_prev + i * (horizon - 1) * eq.n_h;
     T* fac = ws.fac + i * (horizon - 1) * n_ext * n_ext;
     int* piv = ws.piv + i * (horizon - 1) * n_ext;
-    T* scr =
-        reinterpret_cast<T*>(gscratch ? gscratch + i * item_bytes : smem_raw);
+    const RiccatiState<T> state(BlockScratch(gscratch, item_bytes), n_x, n_u,
+                                n_ext, fac, piv);
 
     for (int idx = threadIdx.x; idx < horizon * n_x; idx += blockDim.x)
         dx_prev[idx] = item.dx[idx];
@@ -259,10 +258,9 @@ __global__ void AdmmKernel(LqrParameters<T> params, LqrProblem<T> prob,
 
         // 3: inner LQR
         if (rho_changed || s.lqr_mode == LqrMode::kFull)
-            RiccatiBackwardSingle<T, has_eq>(params, aug_i, sol_i, scr, fac,
-                                             piv);
+            RiccatiBackwardSingle<T, has_eq>(params, aug_i, sol_i, state);
         else
-            RiccatiLinearBackwardSingle<T, has_eq>(aug_i, sol_i, scr, fac, piv);
+            RiccatiLinearBackwardSingle<T, has_eq>(aug_i, sol_i, state);
         rho_changed = false;
         RiccatiForwardSingle<T, has_eq>(aug_i, sol_i);
 
@@ -327,7 +325,7 @@ void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
     AdmmWorkspaceLayout<T>(prob, cons.n_c, n_h, base, &ws);
 
     const size_t scratch_bytes =
-        RiccatiScratchSize(prob.n_x, prob.n_u, n_ext) * sizeof(T);
+        RiccatiState<T>::Bytes(prob.n_x, prob.n_u, n_ext, false);
     const int n_dim = std::max({static_cast<int>(prob.n_x), n_ext, cons.n_c});
     try {
         LaunchPerItem(AdmmKernel<T, has_eq>, prob.n_batch, scratch_bytes, n_dim,
