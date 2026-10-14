@@ -1,33 +1,36 @@
 # Contributing
 
+## Building
+
+```sh
+cmake -S . -B build -G Ninja      # -DDIFFSQP_ENABLE_CUDA=OFF for a CPU-only build
+cmake --build build
+```
+
+This builds the `diffsqp_cpu` and `diffsqp_cuda` static libraries and the
+examples (`-DDIFFSQP_BUILD_EXAMPLES=OFF` to skip them).
+
 ## Code style
 
-The repository follows the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html) (also for CUDA) and the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html), including their naming rules.
+The repository follows the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html) (also for CUDA), including its naming rules.
 
 | Language   | Formatter                         | Linters                                             |
 |------------|-----------------------------------|-----------------------------------------------------|
 | C++ / CUDA | `clang-format` (`.clang-format`)  | `cpplint` (`CPPLINT.cfg`), `clang-tidy` naming (`.clang-tidy`) |
-| Python     | `ruff format`                     | `ruff check` (`[tool.ruff]` in `pyproject.toml`)    |
 
-All tools are in the `dev` dependency group. To run them by hand do:
+Use `clang-format` and `clang-tidy` 22 (from LLVM) and `cpplint`
+(e.g. `pipx install cpplint`). To run them by hand do:
 
 ```sh
-uv sync --group dev
-uv run clang-format -i $(git ls-files '*.cc' '*.h' '*.cu' '*.cuh')
-uv run cpplint --recursive src include
-uv run ruff format
-uv run ruff check
-scripts/run_clang_tidy.sh                 # naming check
+clang-format -i $(git ls-files '*.cc' '*.h' '*.cu' '*.cuh')
+cpplint --recursive src include
+scripts/run_clang_tidy.sh                 # naming check; CLANG_TIDY=... to pick the binary
 ```
 
 ### Naming exception: math symbols
 
-Names that are math symbols keep their mathematical spelling, even where Google naming would lowercase them. Examples: `A`, `B`, `Q`, `R`, `S`, `M`, `N`, `C`, `D`, `P`, `Ku`, `Knu`, `Pk`, `Rext`. This applies to C++ variables, parameters and struct members, to Python arguments and variables, and to the dict keys of the Python API.
+Names that are math symbols keep their mathematical spelling, even where Google naming would lowercase them. Examples: `A`, `B`, `Q`, `R`, `S`, `M`, `N`, `C`, `D`, `P`, `Ku`, `Knu`, `Pk`, `Rext`. This applies to variables, parameters and struct members.
 
-Everything else follows the Google rules:
-
-- C++: `CamelCase` types and functions, `kCamelCase` enumerators and
-  constants, `snake_case` variables and members, `.cc`/`.h` (`.cu`/`.cuh`
-  for CUDA) files with `#define` header guards.
-- Python: `snake_case` functions and variables, `CapWords` classes,
-  `CAPS` constants, Google-style docstrings.
+Everything else follows the Google rules: `CamelCase` types and functions,
+`kCamelCase` enumerators and constants, `snake_case` variables and members,
+`.cc`/`.h` (`.cu`/`.cuh` for CUDA) files with `#define` header guards.

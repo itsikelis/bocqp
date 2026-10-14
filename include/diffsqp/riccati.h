@@ -24,7 +24,7 @@ namespace diffsqp {
 template <class T>
 struct LqrParameters {
     // Tikhonov regularization on R'
-    T gamma;
+    T gamma = T(0);
     // dual regularization of the extended KKT system (in the equality
     // constrained version)
     T eps = T(0);

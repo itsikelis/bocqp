@@ -5,13 +5,10 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 build="${root}/build/tidy"
-python="${PYTHON:-$(command -v python3)}"
-tidy="clang-tidy"
-if [[ -x "${root}/.venv/bin/python" ]]; then python="${root}/.venv/bin/python"; fi
-if [[ -x "${root}/.venv/bin/clang-tidy" ]]; then tidy="${root}/.venv/bin/clang-tidy"; fi
+tidy="${CLANG_TIDY:-clang-tidy}"
 
 cmake -S "${root}" -B "${build}" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  -DPython_EXECUTABLE="${python}" "$@" > /dev/null
+  "$@" > /dev/null
 
 cd "${root}"
 mapfile -t cc_files < <(git ls-files '*.cc')

@@ -14,7 +14,7 @@ IncludeCategories:
   # C++ standard library headers.
   - Regex: '^<[a-z_]+>$'
     Priority: 2
-  # Third-party libraries (nanobind, Eigen, CUDA, ...).
+  # Third-party libraries (Eigen, CUDA, ...).
   - Regex: '^<.*>$'
     Priority: 3
   # Project headers.

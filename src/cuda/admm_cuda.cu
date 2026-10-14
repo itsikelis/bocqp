@@ -12,7 +12,9 @@ namespace {
 // Batch-level global workspace (all arrays batch-major).
 template <class T>
 struct AdmmWorkspace {
-    AugBuffers<T> aug;  // Q_c, q_c, R_c, r_c, S_c
+    AugBuffers<T> aug;   // Q_c, q_c, R_c, r_c, S_c
+    LqrSolution<T> lqr;  // Ku, ku, P, p, Knu, knu of the inner LQR (dx, du,
+                         // mu, nu are those of the QP solution)
     T* fac;    // [n_batch, horizon-1, n_ext, n_ext] stage factors of R' / R_ext
     int* piv;  // [n_batch, horizon-1, n_ext]
     T *dx_prev, *du_prev, *mu_prev,
@@ -22,10 +24,10 @@ struct AdmmWorkspace {
 
 // Byte layout of AdmmWorkspace; `base == nullptr` only computes the size.
 template <class T>
-size_t AdmmWorkspaceLayout(const LqrProblem<T>& prob, int n_c, int n_h,
+size_t AdmmWorkspaceLayout(const QpProblem<T>& prob, int n_h,
                            unsigned char* base, AdmmWorkspace<T>* ws) {
     const size_t nb = prob.n_batch, H = prob.horizon, n_x = prob.n_x,
-                 n_u = prob.n_u, n_ext = n_u + n_h;
+                 n_u = prob.n_u, n_c = prob.n_c, n_ext = n_u + n_h;
     size_t off = 0;
     auto take = [&](size_t count, size_t elem) {
         unsigned char* p = base ? base + off : nullptr;
@@ -35,12 +37,18 @@ size_t AdmmWorkspaceLayout(const LqrProblem<T>& prob, int n_c, int n_h,
     auto alloc_t = [&](size_t count) {
         return reinterpret_cast<T*>(take(count, sizeof(T)));
     };
-    AdmmWorkspace<T> w;
+    AdmmWorkspace<T> w{};
     w.aug.Qc = alloc_t(nb * H * n_x * n_x);
     w.aug.qc = alloc_t(nb * H * n_x);
     w.aug.Rc = alloc_t(nb * (H - 1) * n_u * n_u);
     w.aug.rc = alloc_t(nb * (H - 1) * n_u);
     w.aug.Sc = alloc_t(nb * (H - 1) * n_u * n_x);
+    w.lqr.Ku = alloc_t(nb * (H - 1) * n_u * n_x);
+    w.lqr.ku = alloc_t(nb * (H - 1) * n_u);
+    w.lqr.P = alloc_t(nb * H * n_x * n_x);
+    w.lqr.p = alloc_t(nb * H * n_x);
+    w.lqr.Knu = alloc_t(nb * (H - 1) * n_h * n_x);
+    w.lqr.knu = alloc_t(nb * (H - 1) * n_h);
     w.fac = alloc_t(nb * (H - 1) * n_ext * n_ext);
     w.piv = reinterpret_cast<int*>(take(nb * (H - 1) * n_ext, sizeof(int)));
     w.dx_prev = alloc_t(nb * H * n_x);
@@ -68,15 +76,15 @@ __device__ inline T NanToInf(T v) {
 
 // Per-row penalty from rho_bar (solver_math.tex, Sec. 2.3).
 template <class T>
-__device__ void RowRho(const IneqItem<T>& c, int n_rows, T rho_bar,
-                       const AdmmSettings<T>& s, T* rho) {
+__device__ void RowRho(const QpProblemSingle<T>& prob, int n_rows, T rho_bar,
+                       const AdmmParameters<T>& params, T* rho) {
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
         T v = rho_bar;
-        if (s.row_scaling) {
-            if (IsNegInf(c.lb[idx]) && IsPosInf(c.ub[idx]))
-                v = s.rho_min;
-            else if (c.lb[idx] == c.ub[idx])
-                v = rho_bar * s.rho_eq_scale;
+        if (params.row_scaling) {
+            if (IsNegInf(prob.lb[idx]) && IsPosInf(prob.ub[idx]))
+                v = params.rho_min;
+            else if (prob.lb[idx] == prob.ub[idx])
+                v = rho_bar * params.rho_eq_scale;
         }
         rho[idx] = v;
     }
@@ -96,24 +104,25 @@ __device__ void Relax(T a, int len, T* x, T* x_prev) {
 // Steps 4-5: relaxation (of dx, du and of the multipliers mu, nu, so that the
 // returned primal-dual pair is consistent), z projection, xi update. w = M
 // dx_hat + N du_hat.
-template <class T>
-__device__ void AdmmProjectUpdate(const LqrProblem<T>& prob,
-                                  const Item<T>& item, const EqItem<T>& eq,
-                                  const IneqItem<T>& c,
-                                  const AdmmSettings<T>& s, const T* rho,
-                                  const T* z_prev, const T* w, T* z, T* xi,
-                                  T* dx_prev, T* du_prev, T* mu_prev,
-                                  T* nu_prev) {
+template <class T, bool has_eq>
+__device__ void AdmmProjectUpdate(const QpProblemSingle<T>& prob,
+                                  const AdmmSolutionSingle<T>& sol,
+                                  const AdmmParameters<T>& params,
+                                  const T* z_prev, const T* w, T* dx_prev,
+                                  T* du_prev, T* mu_prev, T* nu_prev) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_rows = horizon * c.n_c;
-    const T a = s.alpha;
-    Relax(a, horizon * n_x, item.dx, dx_prev);
-    Relax(a, (horizon - 1) * n_u, item.du, du_prev);
-    Relax(a, horizon * n_x, item.mu, mu_prev);
-    Relax(a, (horizon - 1) * eq.n_h, eq.nu, nu_prev);
+              n_rows = horizon * prob.n_c, n_h = has_eq ? prob.n_h : 0;
+    const T a = params.alpha;
+    const T* rho = sol.rho;
+    T *z = sol.z, *xi = sol.ineq_mult;
+    Relax(a, horizon * n_x, sol.dx, dx_prev);
+    Relax(a, (horizon - 1) * n_u, sol.du, du_prev);
+    Relax(a, horizon * n_x, sol.mu, mu_prev);
+    Relax(a, (horizon - 1) * n_h, sol.nu, nu_prev);
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
         const T zhat = a * w[idx] + (T(1) - a) * z_prev[idx];
-        const T lo = c.lb[idx] - c.n[idx], hi = c.ub[idx] - c.n[idx];
+        const T lo = prob.lb[idx] - prob.n[idx],
+                hi = prob.ub[idx] - prob.n[idx];
         T zn = zhat + xi[idx] / rho[idx];
         zn = zn < lo ? lo : (zn > hi ? hi : zn);
         xi[idx] += rho[idx] * (zhat - zn);
@@ -132,20 +141,19 @@ struct Residuals {
 //   r_dual = |H x + q + A^T y| (QpStationarity),  norm_d = max(|H x|, |q|, |A^T
 //   y|).
 template <class T, bool has_eq>
-__device__ Residuals<T> AdmmResiduals(const LqrParameters<T>& params,
-                                      const LqrProblem<T>& prob,
-                                      const Item<T>& nom, const Item<T>& item,
-                                      const EqItem<T>& eq, const IneqItem<T>& c,
-                                      const T* z, const T* xi, T* tmp) {
-    const int n_rows = prob.horizon * c.n_c;
-    ConstraintEval(prob, c, item.dx, item.du, tmp);
+__device__ Residuals<T> AdmmResiduals(const AdmmParameters<T>& params,
+                                      const QpProblemSingle<T>& prob,
+                                      const AdmmSolutionSingle<T>& sol,
+                                      T* tmp) {
+    const int n_rows = prob.horizon * prob.n_c;
+    const T* z = sol.z;
+    ConstraintEval(prob, sol.dx, sol.du, tmp);
     T rp = T(0), np = T(0);
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
         rp = fmax(rp, NanToInf(fabs(tmp[idx] - z[idx])));
         np = fmax(np, fmax(fabs(tmp[idx]), fabs(z[idx])));
     }
-    const Stationarity<T> st = QpStationarity<T, has_eq>(
-        params, prob, nom, eq, c, item.dx, item.du, item.mu, eq.nu, xi);
+    const Stationarity<T> st = QpStationarity<T, has_eq>(params, prob, sol);
     Residuals<T> r;
     r.r_prim = cuda_la::BlockMax(rp);
     r.norm_p = cuda_la::BlockMax(np);
@@ -157,38 +165,40 @@ __device__ Residuals<T> AdmmResiduals(const LqrParameters<T>& params,
 // Step 7: new rho_bar (block-uniform scalar math).
 template <class T>
 __device__ T AdmmUpdateRho(T rho_bar, const Residuals<T>& r,
-                           const AdmmSettings<T>& s) {
+                           const AdmmParameters<T>& params) {
     const T tiny = T(1e-30);
     T v = rho_bar;
-    if (s.rho_strategy == RhoStrategy::kResidualBalancing) {
-        if (r.r_prim > s.rb_mu * r.r_dual)
-            v = rho_bar * s.rb_tau;
-        else if (r.r_dual > s.rb_mu * r.r_prim)
-            v = rho_bar / s.rb_tau;
-    } else if (s.rho_strategy == RhoStrategy::kOsqp) {
+    if (params.rho_strategy == RhoStrategy::kResidualBalancing) {
+        if (r.r_prim > params.rb_mu * r.r_dual)
+            v = rho_bar * params.rb_tau;
+        else if (r.r_dual > params.rb_mu * r.r_prim)
+            v = rho_bar / params.rb_tau;
+    } else if (params.rho_strategy == RhoStrategy::kOsqp) {
         const T p = r.r_prim / fmax(r.norm_p, tiny);
         const T d = r.r_dual / fmax(r.norm_d, tiny);
         const T f = sqrt(p / fmax(d, tiny));
-        if (f > s.osqp_thr || f * s.osqp_thr < T(1)) v = rho_bar * f;
+        if (f > params.osqp_thr || f * params.osqp_thr < T(1)) v = rho_bar * f;
     }
-    return fmin(fmax(v, s.rho_min), s.rho_max);
+    return fmin(fmax(v, params.rho_min), params.rho_max);
 }
 
 // Step 8: active-set mask (rows with lb == ub are always active, signed by xi).
 template <class T>
-__device__ void AdmmFinalize(const IneqItem<T>& c, int n_rows,
-                             const AdmmSettings<T>& s, const T* z, const T* xi,
-                             int8_t* active) {
+__device__ void AdmmFinalize(const QpProblemSingle<T>& prob, int n_rows,
+                             const AdmmParameters<T>& params,
+                             const AdmmSolutionSingle<T>& sol) {
+    const T *z = sol.z, *xi = sol.ineq_mult;
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
-        const T lo = c.lb[idx] - c.n[idx], hi = c.ub[idx] - c.n[idx];
+        const T lo = prob.lb[idx] - prob.n[idx],
+                hi = prob.ub[idx] - prob.n[idx];
         int8_t a = 0;
-        if (c.lb[idx] == c.ub[idx])
+        if (prob.lb[idx] == prob.ub[idx])
             a = xi[idx] >= T(0) ? 1 : -1;
-        else if (z[idx] == hi && xi[idx] > s.active_tol)
+        else if (z[idx] == hi && xi[idx] > params.active_tol)
             a = 1;
-        else if (z[idx] == lo && xi[idx] < -s.active_tol)
+        else if (z[idx] == lo && xi[idx] < -params.active_tol)
             a = -1;
-        active[idx] = a;
+        sol.active[idx] = a;
     }
     __syncthreads();
 }
@@ -197,140 +207,135 @@ __device__ void AdmmFinalize(const IneqItem<T>& c, int n_rows,
 // block-uniform (scalars come from BlockMax), so there is no host
 // synchronisation.
 template <class T, bool has_eq>
-__global__ void AdmmKernel(LqrParameters<T> params, LqrProblem<T> prob,
-                           LqrSolution<T> sol, InequalityConstraints<T> cons,
-                           AdmmSettings<T> s, QpSolution<T> qp, AdmmState<T> st,
-                           AdmmWorkspace<T> ws, unsigned char* gscratch,
-                           size_t item_bytes) {
+__global__ void AdmmKernel(AdmmParameters<T> params, AdmmProblem<T> prob,
+                           AdmmSolution<T> sol, AdmmWorkspace<T> ws,
+                           unsigned char* gscratch, size_t item_bytes) {
     const size_t i = blockIdx.x;
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_c = cons.n_c, n_rows = horizon * n_c;
+              n_rows = horizon * prob.n_c, n_h = has_eq ? prob.n_h : 0,
+              n_ext = n_u + n_h;
 
+    const QpProblemSingle<T> prob_i = prob.AtBatchIdx(i);
+    const AdmmSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
     const LqrProblem<T> aug_prob = MakeAugProblem(prob, ws.aug);
-    const Item<T> nom(prob, sol, i), item(aug_prob, sol, i);
-    EqItem<T> eq;
-    if constexpr (has_eq) eq = EqItem<T>(prob, sol, i);
     const LqrProblemSingle<T> aug_i = aug_prob.AtBatchIdx(i);
-    const LqrSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
-    const int n_ext = n_u + eq.n_h;
-    const IneqItem<T> c(cons, prob, i);
+    const LqrSolutionSingle<T> lqr_i =
+        MakeLqrSolution(sol, ws.lqr).AtBatchIdx(aug_prob, i);
     const AugBuffers<T> aug = ws.aug.ForItem(prob, i);
 
-    T* z = st.z + i * n_rows;
-    T* rho = st.rho + i * n_rows;
-    T* xi = qp.ineq_mult + i * n_rows;
+    T* z = sol_i.z;
+    T* rho = sol_i.rho;
+    T* xi = sol_i.ineq_mult;
     T* z_prev = ws.z_prev + i * n_rows;
     T* tmp = ws.tmp + i * n_rows;
     T* dx_prev = ws.dx_prev + i * horizon * n_x;
     T* du_prev = ws.du_prev + i * (horizon - 1) * n_u;
     T* mu_prev = ws.mu_prev + i * horizon * n_x;
-    T* nu_prev = ws.nu_prev + i * (horizon - 1) * eq.n_h;
+    T* nu_prev = ws.nu_prev + i * (horizon - 1) * n_h;
     T* fac = ws.fac + i * (horizon - 1) * n_ext * n_ext;
     int* piv = ws.piv + i * (horizon - 1) * n_ext;
     const RiccatiState<T> state(BlockScratch(gscratch, item_bytes), n_x, n_u,
                                 n_ext, fac, piv);
 
     for (int idx = threadIdx.x; idx < horizon * n_x; idx += blockDim.x)
-        dx_prev[idx] = item.dx[idx];
+        dx_prev[idx] = sol_i.dx[idx];
     for (int idx = threadIdx.x; idx < (horizon - 1) * n_u; idx += blockDim.x)
-        du_prev[idx] = item.du[idx];
+        du_prev[idx] = sol_i.du[idx];
     for (int idx = threadIdx.x; idx < horizon * n_x; idx += blockDim.x)
-        mu_prev[idx] = item.mu[idx];
-    for (int idx = threadIdx.x; idx < (horizon - 1) * eq.n_h; idx += blockDim.x)
-        nu_prev[idx] = eq.nu[idx];
-    T rho_bar = st.rho_bar[i] > T(0) ? st.rho_bar[i] : s.rho0;
-    rho_bar = fmin(fmax(rho_bar, s.rho_min), s.rho_max);
-    RowRho(c, n_rows, rho_bar, s, rho);
+        mu_prev[idx] = sol_i.mu[idx];
+    for (int idx = threadIdx.x; idx < (horizon - 1) * n_h; idx += blockDim.x)
+        nu_prev[idx] = sol_i.nu[idx];
+    T rho_bar = *sol_i.rho_bar > T(0) ? *sol_i.rho_bar : params.rho0;
+    rho_bar = fmin(fmax(rho_bar, params.rho_min), params.rho_max);
+    RowRho(prob_i, n_rows, rho_bar, params, rho);
 
     QpStatus status = QpStatus::kRunning;
     Residuals<T> res{T(INFINITY), T(INFINITY), T(0), T(0)};
     bool rho_changed = true;
     int it = 1;
-    for (; it <= s.max_iter; ++it) {
+    for (; it <= params.max_iter; ++it) {
         // 1-2: augmented cost
-        if (rho_changed) AugmentQuadratic(prob, nom, c, rho, s.sigma, aug);
+        if (rho_changed) AugmentQuadratic(prob_i, rho, params.sigma, aug);
         for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
             tmp[idx] = xi[idx] - rho[idx] * z[idx];
             z_prev[idx] = z[idx];
         }
         __syncthreads();
-        AugmentLinear(prob, nom, c, tmp, s.sigma, dx_prev, du_prev, aug);
+        AugmentLinear(prob_i, tmp, params.sigma, dx_prev, du_prev, aug);
 
         // 3: inner LQR
-        if (rho_changed || s.lqr_mode == LqrMode::kFull)
-            RiccatiBackwardSingle<T, has_eq>(params, aug_i, sol_i, state);
+        if (rho_changed || params.lqr_mode == LqrMode::kFull)
+            RiccatiBackwardSingle<T, has_eq>(params.lqr, aug_i, lqr_i, state);
         else
-            RiccatiLinearBackwardSingle<T, has_eq>(aug_i, sol_i, state);
+            RiccatiLinearBackwardSingle<T, has_eq>(aug_i, lqr_i, state);
         rho_changed = false;
-        RiccatiForwardSingle<T, has_eq>(aug_i, sol_i);
+        RiccatiForwardSingle<T, has_eq>(aug_i, lqr_i);
 
         // 4-5
-        ConstraintEval(prob, c, item.dx, item.du, tmp);
-        AdmmProjectUpdate(prob, item, eq, c, s, rho, z_prev, tmp, z, xi,
-                          dx_prev, du_prev, mu_prev, nu_prev);
+        ConstraintEval(prob_i, sol_i.dx, sol_i.du, tmp);
+        AdmmProjectUpdate<T, has_eq>(prob_i, sol_i, params, z_prev, tmp,
+                                     dx_prev, du_prev, mu_prev, nu_prev);
 
         // 6-7
-        const bool check = it % s.check_every == 0 || it == s.max_iter;
-        const bool update = s.rho_strategy != RhoStrategy::kFixed &&
-                            it % s.rho_update_every == 0;
+        const bool check =
+            it % params.check_every == 0 || it == params.max_iter;
+        const bool update = params.rho_strategy != RhoStrategy::kFixed &&
+                            it % params.rho_update_every == 0;
         if (!check && !update) continue;
-        res = AdmmResiduals<T, has_eq>(params, prob, nom, item, eq, c, z, xi,
-                                       tmp);
+        res = AdmmResiduals<T, has_eq>(params, prob_i, sol_i, tmp);
         if (isinf(res.r_prim) || isinf(res.r_dual)) {
             status = QpStatus::kFailed;
             break;
         }
-        if (check && res.r_prim <= s.eps_abs + s.eps_rel * res.norm_p &&
-            res.r_dual <= s.eps_abs + s.eps_rel * res.norm_d) {
+        if (check &&
+            res.r_prim <= params.eps_abs + params.eps_rel * res.norm_p &&
+            res.r_dual <= params.eps_abs + params.eps_rel * res.norm_d) {
             status = QpStatus::kSolved;
             break;
         }
         if (update) {
-            const T new_rho = AdmmUpdateRho(rho_bar, res, s);
+            const T new_rho = AdmmUpdateRho(rho_bar, res, params);
             if (new_rho != rho_bar) {
                 rho_bar = new_rho;
-                RowRho(c, n_rows, rho_bar, s, rho);
+                RowRho(prob_i, n_rows, rho_bar, params, rho);
                 rho_changed = true;
             }
         }
     }
     if (status == QpStatus::kRunning) status = QpStatus::kMaxIter;
 
-    AdmmFinalize(c, n_rows, s, z, xi, qp.active + i * n_rows);
+    AdmmFinalize(prob_i, n_rows, params, sol_i);
     if (threadIdx.x == 0) {
-        qp.iters[i] = it > s.max_iter ? s.max_iter : it;
-        qp.status[i] = (int32_t)status;
-        qp.r_prim[i] = res.r_prim;
-        qp.r_dual[i] = res.r_dual;
-        st.rho_bar[i] = rho_bar;
+        *sol_i.iters = it > params.max_iter ? params.max_iter : it;
+        *sol_i.status = (int32_t)status;
+        *sol_i.r_prim = res.r_prim;
+        *sol_i.r_dual = res.r_dual;
+        *sol_i.rho_bar = rho_bar;
     }
 }
 
 template <class T, bool has_eq>
-void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-         const InequalityConstraints<T>& cons, const AdmmSettings<T>& s,
-         const LqrSolution<T>& sol, const QpSolution<T>& qp,
-         const AdmmState<T>& st, void* stream_ptr) {
+void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
+         const AdmmSolution<T>& sol, void* stream_ptr) {
     const int n_h = has_eq ? prob.n_h : 0;
     if (prob.n_batch == 0) return;
     const cudaStream_t stream = static_cast<cudaStream_t>(stream_ptr);
     const int n_ext = prob.n_u + n_h;
-    const size_t ws_bytes =
-        AdmmWorkspaceLayout<T>(prob, cons.n_c, n_h, nullptr, nullptr);
+    const size_t ws_bytes = AdmmWorkspaceLayout<T>(prob, n_h, nullptr, nullptr);
     unsigned char* base = nullptr;
     CudaCheck(
         cudaMallocAsync(reinterpret_cast<void**>(&base), ws_bytes, stream),
         "cudaMallocAsync admm workspace");
     AdmmWorkspace<T> ws;
-    AdmmWorkspaceLayout<T>(prob, cons.n_c, n_h, base, &ws);
+    AdmmWorkspaceLayout<T>(prob, n_h, base, &ws);
 
     const size_t scratch_bytes =
         RiccatiState<T>::Bytes(prob.n_x, prob.n_u, n_ext, false);
-    const int n_dim = std::max({static_cast<int>(prob.n_x), n_ext, cons.n_c});
+    const int n_dim = std::max(
+        {static_cast<int>(prob.n_x), n_ext, static_cast<int>(prob.n_c)});
     try {
         LaunchPerItem(AdmmKernel<T, has_eq>, prob.n_batch, scratch_bytes, n_dim,
-                      stream, "admm kernel launch", params, prob, sol, cons, s,
-                      qp, st, ws);
+                      stream, "admm kernel launch", params, prob, sol, ws);
     } catch (...) {
         cudaFreeAsync(base, stream);
         throw;
@@ -342,32 +347,23 @@ void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
 }  // namespace cuda
 
 template <class T>
-void AdmmCuda(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-              const InequalityConstraints<T>& cons, const AdmmSettings<T>& s,
-              const LqrSolution<T>& sol, const QpSolution<T>& qp,
-              const AdmmState<T>& st, void* stream) {
-    cuda::Run<T, false>(params, prob, cons, s, sol, qp, st, stream);
+void AdmmCuda(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
+              const AdmmSolution<T>& sol, void* stream) {
+    cuda::Run<T, false>(params, prob, sol, stream);
 }
 
 template <class T>
-void AdmmEqCuda(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-                const InequalityConstraints<T>& cons, const AdmmSettings<T>& s,
-                const LqrSolution<T>& sol, const QpSolution<T>& qp,
-                const AdmmState<T>& st, void* stream) {
+void AdmmEqCuda(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
+                const AdmmSolution<T>& sol, void* stream) {
     CheckEq(prob, sol);
-    cuda::Run<T, true>(params, prob, cons, s, sol, qp, st, stream);
+    cuda::Run<T, true>(params, prob, sol, stream);
 }
 
 #define DIFFSQP_INST(T)                                                        \
-    template void AdmmCuda<T>(const LqrParameters<T>&, const LqrProblem<T>&,   \
-                              const InequalityConstraints<T>&,                 \
-                              const AdmmSettings<T>&, const LqrSolution<T>&,   \
-                              const QpSolution<T>&, const AdmmState<T>&,       \
-                              void*);                                          \
-    template void AdmmEqCuda<T>(const LqrParameters<T>&, const LqrProblem<T>&, \
-                                const InequalityConstraints<T>&,               \
-                                const AdmmSettings<T>&, const LqrSolution<T>&, \
-                                const QpSolution<T>&, const AdmmState<T>&,     \
+    template void AdmmCuda<T>(const AdmmParameters<T>&, const AdmmProblem<T>&, \
+                              const AdmmSolution<T>&, void*);                  \
+    template void AdmmEqCuda<T>(const AdmmParameters<T>&,                      \
+                                const AdmmProblem<T>&, const AdmmSolution<T>&, \
                                 void*);
 DIFFSQP_INST(float)
 DIFFSQP_INST(double)

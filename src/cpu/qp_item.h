@@ -12,81 +12,12 @@
 namespace diffsqp {
 namespace cpu {
 
-// Item / EqItem are kept only for the ADMM helpers below, until ADMM moves to
-// LqrProblem::AtBatchIdx / LqrSolution::AtBatchIdx.
-// Per-item views into the batch-major problem / solution arrays.
-template <class T>
-struct Item {
-    const T *A, *B, *b, *Q, *q, *R, *r, *S;
-    T *dx, *du, *Ku, *ku, *P, *p, *mu;
-    Item(const LqrProblem<T>& prob, const LqrSolution<T>& sol, size_t i) {
-        const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
-        A = prob.A + i * (horizon - 1) * n_x * n_x;
-        B = prob.B + i * (horizon - 1) * n_x * n_u;
-        b = prob.b + i * (horizon - 1) * n_x;
-
-        Q = prob.Q + i * horizon * n_x * n_x;
-        q = prob.q + i * horizon * n_x;
-        R = prob.R + i * (horizon - 1) * n_u * n_u;
-        r = prob.r + i * (horizon - 1) * n_u;
-        S = prob.S + i * (horizon - 1) * n_u * n_x;
-
-        dx = sol.dx + i * horizon * n_x;
-        du = sol.du + i * (horizon - 1) * n_u;
-
-        Ku = sol.Ku + i * (horizon - 1) * n_u * n_x;
-        ku = sol.ku + i * (horizon - 1) * n_u;
-
-        P = sol.P + i * horizon * n_x * n_x;
-        p = sol.p + i * horizon * n_x;
-
-        mu = sol.mu + i * horizon * n_x;
-    }
-};
-
-// Per-item views of the equality-constraint data; empty (n_h = 0) for the
-// typical recursion.
-template <class T>
-struct EqItem {
-    int n_h = 0;
-    const T *C = nullptr, *D = nullptr, *d = nullptr;
-    T *Knu = nullptr, *knu = nullptr, *nu = nullptr;
-    EqItem() = default;
-    EqItem(const LqrProblem<T>& prob, const LqrSolution<T>& sol, size_t i) {
-        const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
-        n_h = prob.n_h;
-        C = prob.C + i * (horizon - 1) * n_h * n_x;
-        D = prob.D + i * (horizon - 1) * n_h * n_u;
-        d = prob.d + i * (horizon - 1) * n_h;
-        Knu = sol.Knu + i * (horizon - 1) * n_h * n_x;
-        knu = sol.knu + i * (horizon - 1) * n_h;
-        nu = sol.nu + i * (horizon - 1) * n_h;
-    }
-};
-
-// Per-item views of the inequality data.
-template <class T>
-struct IneqItem {
-    int n_c;
-    const T *M, *N, *n, *lb, *ub;
-    IneqItem(const InequalityConstraints<T>& c, const LqrProblem<T>& prob,
-             size_t i) {
-        const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
-        n_c = c.n_c;
-        M = c.M + i * horizon * n_c * n_x;
-        N = c.N + i * (horizon - 1) * n_c * n_u;
-        n = c.n + i * horizon * n_c;
-        lb = c.lb + i * horizon * n_c;
-        ub = c.ub + i * horizon * n_c;
-    }
-};
-
 // Augmented cost matrices (Q_c, q_c, R_c, r_c, S_c); same shapes as Q, q, R, r,
-// S. Holds batch-level pointers, or per-item ones after item().
+// S. Holds batch-level pointers, or per-item ones after ForItem().
 template <class T>
 struct AugBuffers {
     T *Qc, *qc, *Rc, *rc, *Sc;
-    AugBuffers ForItem(const LqrProblem<T>& prob, size_t i) const {
+    AugBuffers ForItem(const QpProblem<T>& prob, size_t i) const {
         const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
         return {Qc + i * horizon * n_x * n_x, qc + i * horizon * n_x,
                 Rc + i * (horizon - 1) * n_u * n_u,
@@ -95,48 +26,69 @@ struct AugBuffers {
     }
 };
 
-// Copy of `prob` whose cost pointers point at the (batch-level) augmented
-// buffers.
+// Inner LQR of the QP: the dynamics and equalities of `prob` with the
+// (batch-level) augmented cost.
 template <class T>
-LqrProblem<T> MakeAugProblem(const LqrProblem<T>& prob,
+LqrProblem<T> MakeAugProblem(const QpProblem<T>& prob,
                              const AugBuffers<T>& aug) {
-    LqrProblem<T> a = prob;
+    LqrProblem<T> a{};
+    a.n_batch = prob.n_batch;
+    a.horizon = prob.horizon;
+    a.n_x = prob.n_x;
+    a.n_u = prob.n_u;
+    a.A = prob.A;
+    a.B = prob.B;
+    a.b = prob.b;
     a.Q = aug.Qc;
     a.q = aug.qc;
     a.R = aug.Rc;
     a.r = aug.rc;
     a.S = aug.Sc;
+    a.n_h = prob.n_h;
+    a.C = prob.C;
+    a.D = prob.D;
+    a.d = prob.d;
     return a;
+}
+
+// Solution of the inner LQR: dx, du, mu, nu are those of the QP solution, the
+// rest (Ku, ku, P, p, Knu, knu) is taken from `buf`.
+template <class T>
+LqrSolution<T> MakeLqrSolution(const QpSolution<T>& sol, LqrSolution<T> buf) {
+    buf.dx = sol.dx;
+    buf.du = sol.du;
+    buf.mu = sol.mu;
+    buf.nu = sol.nu;
+    return buf;
 }
 
 // Q_c = Q + M^T diag(w) M + sigma I,  R_c = R + N^T diag(w) N + sigma I,  S_c =
 // S + N^T diag(w) M.
 template <class T>
-void AugmentQuadratic(const LqrProblem<T>& prob, const Item<T>& nom,
-                      const IneqItem<T>& c, const T* w, T sigma,
+void AugmentQuadratic(const QpProblemSingle<T>& prob, const T* w, T sigma,
                       const AugBuffers<T>& aug) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_c = c.n_c;
+              n_c = prob.n_c;
     const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
                  sz_uu = static_cast<size_t>(n_u) * n_u,
                  sz_ux = static_cast<size_t>(n_u) * n_x,
                  sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
     for (int k = 0; k < horizon; ++k) {
-        ConstMatMap<T> Mk(c.M + k * sz_cx, n_c, n_x);
+        ConstMatMap<T> Mk(prob.M + k * sz_cx, n_c, n_x);
         auto Wk = ConstVecMap<T>(w + k * n_c, n_c).asDiagonal();
         MatMap<T> Qc(aug.Qc + k * sz_xx, n_x, n_x);
-        Qc = ConstMatMap<T>(nom.Q + k * sz_xx, n_x, n_x);
+        Qc = ConstMatMap<T>(prob.Q + k * sz_xx, n_x, n_x);
         Qc.diagonal().array() += sigma;
         Qc.noalias() += Mk.transpose() * (Wk * Mk);
         if (k == horizon - 1) break;
-        ConstMatMap<T> Nk(c.N + k * sz_cu, n_c, n_u);
+        ConstMatMap<T> Nk(prob.N + k * sz_cu, n_c, n_u);
         MatMap<T> Rc(aug.Rc + k * sz_uu, n_u, n_u),
             Sc(aug.Sc + k * sz_ux, n_u, n_x);
-        Rc = ConstMatMap<T>(nom.R + k * sz_uu, n_u, n_u);
+        Rc = ConstMatMap<T>(prob.R + k * sz_uu, n_u, n_u);
         Rc.diagonal().array() += sigma;
         Rc.noalias() += Nk.transpose() * (Wk * Nk);
-        Sc = ConstMatMap<T>(nom.S + k * sz_ux, n_u, n_x);
+        Sc = ConstMatMap<T>(prob.S + k * sz_ux, n_u, n_x);
         Sc.noalias() += Nk.transpose() * (Wk * Mk);
     }
 }
@@ -144,44 +96,43 @@ void AugmentQuadratic(const LqrProblem<T>& prob, const Item<T>& nom,
 // q_c = q + M^T g - sigma dx_ref,  r_c = r + N^T g - sigma du_ref,  g per row
 // [horizon, n_c].
 template <class T>
-void AugmentLinear(const LqrProblem<T>& prob, const Item<T>& nom,
-                   const IneqItem<T>& c, const T* g, T sigma, const T* dx_ref,
-                   const T* du_ref, const AugBuffers<T>& aug) {
+void AugmentLinear(const QpProblemSingle<T>& prob, const T* g, T sigma,
+                   const T* dx_ref, const T* du_ref, const AugBuffers<T>& aug) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_c = c.n_c;
+              n_c = prob.n_c;
     const size_t sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
     for (int k = 0; k < horizon; ++k) {
         ConstVecMap<T> gk(g + k * n_c, n_c);
         VecMap<T> qc(aug.qc + k * n_x, n_x);
-        qc = ConstVecMap<T>(nom.q + k * n_x, n_x) -
+        qc = ConstVecMap<T>(prob.q + k * n_x, n_x) -
              sigma * ConstVecMap<T>(dx_ref + k * n_x, n_x);
         qc.noalias() +=
-            ConstMatMap<T>(c.M + k * sz_cx, n_c, n_x).transpose() * gk;
+            ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x).transpose() * gk;
         if (k == horizon - 1) break;
         VecMap<T> rc(aug.rc + k * n_u, n_u);
-        rc = ConstVecMap<T>(nom.r + k * n_u, n_u) -
+        rc = ConstVecMap<T>(prob.r + k * n_u, n_u) -
              sigma * ConstVecMap<T>(du_ref + k * n_u, n_u);
         rc.noalias() +=
-            ConstMatMap<T>(c.N + k * sz_cu, n_c, n_u).transpose() * gk;
+            ConstMatMap<T>(prob.N + k * sz_cu, n_c, n_u).transpose() * gk;
     }
 }
 
 // out_k = M_k dx_k + N_k du_k (no offset n; terminal stage: M only), out
 // [horizon, n_c].
 template <class T>
-void ConstraintEval(const LqrProblem<T>& prob, const IneqItem<T>& c,
-                    const T* dx, const T* du, T* out) {
+void ConstraintEval(const QpProblemSingle<T>& prob, const T* dx, const T* du,
+                    T* out) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_c = c.n_c;
+              n_c = prob.n_c;
     const size_t sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
     for (int k = 0; k < horizon; ++k) {
         VecMap<T> o(out + k * n_c, n_c);
-        o.noalias() = ConstMatMap<T>(c.M + k * sz_cx, n_c, n_x) *
+        o.noalias() = ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x) *
                       ConstVecMap<T>(dx + k * n_x, n_x);
         if (k < horizon - 1)
-            o.noalias() += ConstMatMap<T>(c.N + k * sz_cu, n_c, n_u) *
+            o.noalias() += ConstMatMap<T>(prob.N + k * sz_cu, n_c, n_u) *
                            ConstVecMap<T>(du + k * n_u, n_u);
     }
 }
@@ -192,16 +143,16 @@ struct Stationarity {
     T norm;  // max(||H x||, ||q||, ||A^T y||)_inf (OSQP-style normalizer)
 };
 
-// Stationarity of the original QP at (dx, du, mu, nu, xi); see
-// src/cuda/qp_item.cuh.
+// Stationarity of the original QP at the (dx, du, mu, nu, xi = ineq_mult) of
+// `sol`; see src/cuda/qp_item.cuh.
 template <class T, bool has_eq>
-Stationarity<T> QpStationarity(const LqrParameters<T>& params,
-                               const LqrProblem<T>& prob, const Item<T>& nom,
-                               const EqItem<T>& eq, const IneqItem<T>& c,
-                               const T* dx, const T* du, const T* mu,
-                               const T* nu, const T* xi) {
+Stationarity<T> QpStationarity(const QpParameters<T>& params,
+                               const QpProblemSingle<T>& prob,
+                               const QpSolutionSingle<T>& sol) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_c = c.n_c, n_h = has_eq ? eq.n_h : 0;
+              n_c = prob.n_c, n_h = has_eq ? prob.n_h : 0;
+    const T *dx = sol.dx, *du = sol.du, *mu = sol.mu, *nu = sol.nu,
+            *xi = sol.ineq_mult;
     const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
                  sz_xu = static_cast<size_t>(n_x) * n_u,
                  sz_uu = static_cast<size_t>(n_u) * n_u,
@@ -226,39 +177,41 @@ Stationarity<T> QpStationarity(const LqrParameters<T>& params,
     for (int k = 1; k < horizon; ++k) {
         const bool last = k == horizon - 1;
         ConstVecMap<T> dxk(dx + k * n_x, n_x), xk(xi + k * n_c, n_c);
-        hx.noalias() = ConstMatMap<T>(nom.Q + k * sz_xx, n_x, n_x) * dxk;
+        hx.noalias() = ConstMatMap<T>(prob.Q + k * sz_xx, n_x, n_x) * dxk;
         ay = -ConstVecMap<T>(mu + k * n_x, n_x);
         ay.noalias() +=
-            ConstMatMap<T>(c.M + k * sz_cx, n_c, n_x).transpose() * xk;
+            ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x).transpose() * xk;
         if (!last) {
             hx.noalias() +=
-                ConstMatMap<T>(nom.S + k * sz_ux, n_u, n_x).transpose() *
+                ConstMatMap<T>(prob.S + k * sz_ux, n_u, n_x).transpose() *
                 ConstVecMap<T>(du + k * n_u, n_u);
             ay.noalias() +=
-                ConstMatMap<T>(nom.A + k * sz_xx, n_x, n_x).transpose() *
+                ConstMatMap<T>(prob.A + k * sz_xx, n_x, n_x).transpose() *
                 ConstVecMap<T>(mu + (k + 1) * n_x, n_x);
             if constexpr (has_eq)
                 ay.noalias() +=
-                    ConstMatMap<T>(eq.C + k * sz_hx, n_h, n_x).transpose() *
+                    ConstMatMap<T>(prob.C + k * sz_hx, n_h, n_x).transpose() *
                     ConstVecMap<T>(nu + k * n_h, n_h);
         }
-        acc(hx, nom.q + k * n_x, ay);
+        acc(hx, prob.q + k * n_x, ay);
     }
     for (int k = 0; k < horizon - 1; ++k) {
         ConstVecMap<T> duk(du + k * n_u, n_u);
-        hu.noalias() = ConstMatMap<T>(nom.R + k * sz_uu, n_u, n_u) * duk;
-        hu += params.gamma * duk;
-        hu.noalias() += ConstMatMap<T>(nom.S + k * sz_ux, n_u, n_x) *
+        hu.noalias() = ConstMatMap<T>(prob.R + k * sz_uu, n_u, n_u) * duk;
+        hu += params.lqr.gamma * duk;
+        hu.noalias() += ConstMatMap<T>(prob.S + k * sz_ux, n_u, n_x) *
                         ConstVecMap<T>(dx + k * n_x, n_x);
-        au.noalias() = ConstMatMap<T>(nom.B + k * sz_xu, n_x, n_u).transpose() *
-                       ConstVecMap<T>(mu + (k + 1) * n_x, n_x);
-        au.noalias() += ConstMatMap<T>(c.N + k * sz_cu, n_c, n_u).transpose() *
-                        ConstVecMap<T>(xi + k * n_c, n_c);
+        au.noalias() =
+            ConstMatMap<T>(prob.B + k * sz_xu, n_x, n_u).transpose() *
+            ConstVecMap<T>(mu + (k + 1) * n_x, n_x);
+        au.noalias() +=
+            ConstMatMap<T>(prob.N + k * sz_cu, n_c, n_u).transpose() *
+            ConstVecMap<T>(xi + k * n_c, n_c);
         if constexpr (has_eq)
             au.noalias() +=
-                ConstMatMap<T>(eq.D + k * sz_hu, n_h, n_u).transpose() *
+                ConstMatMap<T>(prob.D + k * sz_hu, n_h, n_u).transpose() *
                 ConstVecMap<T>(nu + k * n_h, n_h);
-        acc(hu, nom.r + k * n_u, au);
+        acc(hu, prob.r + k * n_u, au);
     }
     return out;
 }

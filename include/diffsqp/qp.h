@@ -1,25 +1,15 @@
 #ifndef DIFFSQP_QP_H_
 #define DIFFSQP_QP_H_
+#include <cstddef>
 #include <cstdint>
+
+#include "diffsqp/riccati.h"
 
 // Method-agnostic pieces of the constrained QP subproblem (solver_math.tex,
 // Sec. 2), shared by every inequality method (ADMM now, interior point later).
 // Same layout rules as riccati.h.
 
 namespace diffsqp {
-
-// Stage inequalities lb_k <= M_k dx_k + N_k du_k + n_k <= ub_k. The terminal
-// stage (k = horizon-1) has no control, so only M is used there. Infinite
-// bounds are allowed.
-template <class T>
-struct InequalityConstraints {
-    int n_c;      // rows per stage (may be 0)
-    const T* M;   // [n_batch, horizon, n_c, n_x]
-    const T* N;   // [n_batch, horizon-1, n_c, n_u]
-    const T* n;   // [n_batch, horizon, n_c]
-    const T* lb;  // [n_batch, horizon, n_c]
-    const T* ub;  // [n_batch, horizon, n_c]
-};
 
 enum class QpStatus : int32_t {
     kRunning = 0,
@@ -28,19 +18,131 @@ enum class QpStatus : int32_t {
     kFailed = 3
 };
 
-// Inequality part of the QP result; the primal / dynamics outputs
-// (dx, du, mu, nu) are in the LqrSolution passed alongside.
+// How the inner LQR is solved at each iteration. Full: complete Riccati
+// recursion. Cached: factorize only when the augmented quadratic cost changes
+// (for ADMM, when rho changes), otherwise only recompute the linear terms
+// (p, ku) with the stored stage factors.
+enum class LqrMode : int { kFull = 0, kCached = 1 };
+
+// Parameters common to every QP method.
 template <class T>
+struct QpParameters {
+    LqrParameters<T> lqr;  // regularization of the inner LQR solves
+    LqrMode lqr_mode = LqrMode::kCached;
+    T eps_abs = T(1e-4), eps_rel = T(1e-4);  // stopping tolerances
+    int max_iter = 4000;
+    T active_tol = T(1e-8);  // |ineq_mult| above which a row at its bound is
+                             // reported active
+};
+
+// LQR with optional stage equalities (same fields as LqrProblem) and the stage
+// inequalities lb_k <= M_k dx_k + N_k du_k + n_k <= ub_k. The terminal stage
+// (k = horizon-1) has no control, so only M is used there. Infinite bounds are
+// allowed.
+template <class T, bool is_batched = true>
+struct QpProblem {
+    size_t n_batch;
+    size_t horizon;
+    size_t n_x;
+    size_t n_u;
+    // Dynamics
+    const T* A;  // [n_batch, horizon-1, n_x, n_x]
+    const T* B;  // [n_batch, horizon-1, n_x, n_u]
+    const T* b;  // [n_batch, horizon-1, n_x]
+    // Cost
+    const T* Q;  // [n_batch, horizon, n_x, n_x]
+    const T* q;  // [n_batch, horizon, n_x]
+    const T* R;  // [n_batch, horizon-1, n_u, n_u]
+    const T* r;  // [n_batch, horizon-1, n_u]
+    const T* S;  // [n_batch, horizon-1, n_u, n_x]
+    // Optional stage equalities C dx + D du + d = 0, only read by the *Eq*
+    // methods; n_h = 0 and nullptrs when absent.
+    size_t n_h = 0;        // 0, or 1 <= n_h <= n_u
+    const T* C = nullptr;  // [n_batch, horizon-1, n_h, n_x]
+    const T* D = nullptr;  // [n_batch, horizon-1, n_h, n_u]
+    const T* d = nullptr;  // [n_batch, horizon-1, n_h]
+    // Stage inequalities
+    size_t n_c;   // rows per stage (may be 0)
+    const T* M;   // [n_batch, horizon, n_c, n_x]
+    const T* N;   // [n_batch, horizon-1, n_c, n_u]
+    const T* n;   // [n_batch, horizon, n_c]
+    const T* lb;  // [n_batch, horizon, n_c]
+    const T* ub;  // [n_batch, horizon, n_c]
+
+    // View of batch item i.
+    DIFFSQP_HD QpProblem<T, false> AtBatchIdx(size_t i) const {
+        static_assert(is_batched, "AtBatchIdx on a single-item problem");
+        const size_t H = horizon, nx = n_x, nu = n_u, nh = n_h, nc = n_c;
+        QpProblem<T, false> s{};
+        s.n_batch = 1;
+        s.horizon = horizon;
+        s.n_x = n_x;
+        s.n_u = n_u;
+        s.A = A + i * (H - 1) * nx * nx;
+        s.B = B + i * (H - 1) * nx * nu;
+        s.b = b + i * (H - 1) * nx;
+        s.Q = Q + i * H * nx * nx;
+        s.q = q + i * H * nx;
+        s.R = R + i * (H - 1) * nu * nu;
+        s.r = r + i * (H - 1) * nu;
+        s.S = S + i * (H - 1) * nu * nx;
+        s.n_h = n_h;
+        s.C = C + i * (H - 1) * nh * nx;
+        s.D = D + i * (H - 1) * nh * nu;
+        s.d = d + i * (H - 1) * nh;
+        s.n_c = n_c;
+        s.M = M + i * H * nc * nx;
+        s.N = N + i * (H - 1) * nc * nu;
+        s.n = n + i * H * nc;
+        s.lb = lb + i * H * nc;
+        s.ub = ub + i * H * nc;
+        return s;
+    }
+};
+
+// Primal-dual result of the QP. dx, du, mu, nu, ineq_mult are also read on
+// entry (warm start).
+template <class T, bool is_batched = true>
 struct QpSolution {
-    T* ineq_mult;    // [n_batch, horizon, n_c] signed multiplier (> 0 pushes on
-                     // ub, < 0 on lb); in/out (warm start)
-    int8_t* active;  // [n_batch, horizon, n_c] +1 upper-active, -1
-                     // lower-active, 0 inactive
-    int32_t* iters;  // [n_batch] iterations performed
+    T* dx;  // [n_batch, horizon, n_x]
+    T* du;  // [n_batch, horizon-1, n_u]
+    T* mu;  // [n_batch, horizon, n_x] dynamics multipliers
+    // Equality multipliers, only with the stage equalities; nullptr otherwise.
+    T* nu = nullptr;  // [n_batch, horizon-1, n_h]
+    T* ineq_mult;     // [n_batch, horizon, n_c] signed multiplier (> 0 pushes
+                      // on ub, < 0 on lb)
+    int8_t* active;   // [n_batch, horizon, n_c] +1 upper-active, -1
+                      // lower-active, 0 inactive
+    int32_t* iters;   // [n_batch] iterations performed
     int32_t* status;  // [n_batch] QpStatus
     T* r_prim;        // [n_batch] last primal residual (inf-norm)
     T* r_dual;        // [n_batch] last dual residual (inf-norm)
+
+    // View of batch item i; the dimensions are taken from `prob`.
+    DIFFSQP_HD QpSolution<T, false> AtBatchIdx(const QpProblem<T>& prob,
+                                               size_t i) const {
+        static_assert(is_batched, "AtBatchIdx on a single-item solution");
+        const size_t H = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
+                     n_h = prob.n_h, n_c = prob.n_c;
+        QpSolution<T, false> s{};
+        s.dx = dx + i * H * n_x;
+        s.du = du + i * (H - 1) * n_u;
+        s.mu = mu + i * H * n_x;
+        s.nu = nu + i * (H - 1) * n_h;
+        s.ineq_mult = ineq_mult + i * H * n_c;
+        s.active = active + i * H * n_c;
+        s.iters = iters + i;
+        s.status = status + i;
+        s.r_prim = r_prim + i;
+        s.r_dual = r_dual + i;
+        return s;
+    }
 };
+
+template <class T>
+using QpProblemSingle = QpProblem<T, false>;
+template <class T>
+using QpSolutionSingle = QpSolution<T, false>;
 
 }  // namespace diffsqp
 
