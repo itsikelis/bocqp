@@ -23,7 +23,7 @@
 int main() {
     // n_batch double integrators that differ only in their initial position,
     // spread over [-2, 2]. Every array is row-major [n_batch, stage, ...].
-    constexpr size_t n_batch = 128, horizon = 60, n_x = 2, n_u = 1, n_c = 2;
+    constexpr size_t n_batch = 64, horizon = 60, n_x = 2, n_u = 1, n_c = 2;
     constexpr size_t K = horizon - 1;  // stages with a control
     constexpr double dt = 0.1, u_max = 1.0, v_max = 0.5;
     const double inf = std::numeric_limits<double>::infinity();

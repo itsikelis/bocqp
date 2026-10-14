@@ -45,7 +45,7 @@ template <class T, class Derived>
 void CholSolve(const T* l, int n, Eigen::MatrixBase<Derived>& X) {
     ConstMatMap<T> L(l, n, n);
     L.template triangularView<Eigen::Lower>().solveInPlace(X);
-    L.template triangularView<Eigen::Lower>().transpose().solveInPlace(X);
+    L.transpose().template triangularView<Eigen::Upper>().solveInPlace(X);
 }
 
 // In-place LU with partial pivoting, P A = L U (unit-lower L below the

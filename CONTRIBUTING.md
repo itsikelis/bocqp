@@ -10,6 +10,21 @@ cmake --build build
 This builds the `diffsqp_cpu` and `diffsqp_cuda` static libraries and the
 examples (`-DDIFFSQP_BUILD_EXAMPLES=OFF` to skip them).
 
+### In Docker
+
+`scripts/docker.sh` runs commands in a container with the toolchain
+(`docker/Dockerfile`: CUDA 13.3, CMake, Ninja, Eigen 3.4) and the repository
+mounted at `/src`. It needs the NVIDIA Container Toolkit for `--gpus all`.
+
+```sh
+scripts/docker.sh                            # configure + build into build/docker
+scripts/docker.sh build/docker/di_admm_cpu   # run a binary
+scripts/docker.sh bash                       # shell in the container
+```
+
+Rebuild the image after changing the Dockerfile with
+`docker build -t diffsqp-dev docker`.
+
 ## Code style
 
 The repository follows the [Google C++ Style Guide](https://google.github.io/styleguide/cppguide.html) (also for CUDA), including its naming rules.

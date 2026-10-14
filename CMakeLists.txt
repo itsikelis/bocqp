@@ -11,7 +11,12 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(OpenMP REQUIRED)
-find_package(Eigen3 3.4...5 REQUIRED NO_MODULE)
+# No version range: Eigen's version file only accepts ranges within one major
+# version, so "3.4...5" would reject 3.4.
+find_package(Eigen3 REQUIRED NO_MODULE)
+if(Eigen3_VERSION VERSION_LESS 3.4)
+  message(FATAL_ERROR "Eigen 3.4 or newer is required, found ${Eigen3_VERSION}")
+endif()
 
 add_library(diffsqp_cpu STATIC src/cpu/riccati_cpu.cc src/cpu/admm_cpu.cc)
 target_include_directories(diffsqp_cpu PUBLIC include PRIVATE src)
