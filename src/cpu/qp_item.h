@@ -19,10 +19,9 @@ struct AugBuffers {
     T *Qc, *qc, *Rc, *rc, *Sc;
     AugBuffers ForItem(const QpProblem<T>& prob, size_t i) const {
         const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
-        return {Qc + i * horizon * n_x * n_x, qc + i * horizon * n_x,
-                Rc + i * (horizon - 1) * n_u * n_u,
-                rc + i * (horizon - 1) * n_u,
-                Sc + i * (horizon - 1) * n_u * n_x};
+        return {Qc + i * (horizon + 1) * n_x * n_x,
+                qc + i * (horizon + 1) * n_x, Rc + i * horizon * n_u * n_u,
+                rc + i * horizon * n_u, Sc + i * horizon * n_u * n_x};
     }
 };
 
@@ -74,14 +73,14 @@ void AugmentQuadratic(const QpProblemSingle<T>& prob, const T* w, T sigma,
                  sz_ux = static_cast<size_t>(n_u) * n_x,
                  sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
-    for (int k = 0; k < horizon; ++k) {
+    for (int k = 0; k <= horizon; ++k) {
         ConstMatMap<T> Mk(prob.M + k * sz_cx, n_c, n_x);
         auto Wk = ConstVecMap<T>(w + k * n_c, n_c).asDiagonal();
         MatMap<T> Qc(aug.Qc + k * sz_xx, n_x, n_x);
         Qc = ConstMatMap<T>(prob.Q + k * sz_xx, n_x, n_x);
         Qc.diagonal().array() += sigma;
         Qc.noalias() += Mk.transpose() * (Wk * Mk);
-        if (k == horizon - 1) break;
+        if (k == horizon) break;
         ConstMatMap<T> Nk(prob.N + k * sz_cu, n_c, n_u);
         MatMap<T> Rc(aug.Rc + k * sz_uu, n_u, n_u),
             Sc(aug.Sc + k * sz_ux, n_u, n_x);
@@ -94,7 +93,7 @@ void AugmentQuadratic(const QpProblemSingle<T>& prob, const T* w, T sigma,
 }
 
 // q_c = q + M^T g - sigma dx_ref,  r_c = r + N^T g - sigma du_ref,  g per row
-// [horizon, n_c].
+// [horizon+1, n_c].
 template <class T>
 void AugmentLinear(const QpProblemSingle<T>& prob, const T* g, T sigma,
                    const T* dx_ref, const T* du_ref, const AugBuffers<T>& aug) {
@@ -102,14 +101,14 @@ void AugmentLinear(const QpProblemSingle<T>& prob, const T* g, T sigma,
               n_c = prob.n_c;
     const size_t sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
-    for (int k = 0; k < horizon; ++k) {
+    for (int k = 0; k <= horizon; ++k) {
         ConstVecMap<T> gk(g + k * n_c, n_c);
         VecMap<T> qc(aug.qc + k * n_x, n_x);
         qc = ConstVecMap<T>(prob.q + k * n_x, n_x) -
              sigma * ConstVecMap<T>(dx_ref + k * n_x, n_x);
         qc.noalias() +=
             ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x).transpose() * gk;
-        if (k == horizon - 1) break;
+        if (k == horizon) break;
         VecMap<T> rc(aug.rc + k * n_u, n_u);
         rc = ConstVecMap<T>(prob.r + k * n_u, n_u) -
              sigma * ConstVecMap<T>(du_ref + k * n_u, n_u);
@@ -119,7 +118,7 @@ void AugmentLinear(const QpProblemSingle<T>& prob, const T* g, T sigma,
 }
 
 // out_k = M_k dx_k + N_k du_k (no offset n; terminal stage: M only), out
-// [horizon, n_c].
+// [horizon+1, n_c].
 template <class T>
 void ConstraintEval(const QpProblemSingle<T>& prob, const T* dx, const T* du,
                     T* out) {
@@ -127,11 +126,11 @@ void ConstraintEval(const QpProblemSingle<T>& prob, const T* dx, const T* du,
               n_c = prob.n_c;
     const size_t sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
-    for (int k = 0; k < horizon; ++k) {
+    for (int k = 0; k <= horizon; ++k) {
         VecMap<T> o(out + k * n_c, n_c);
         o.noalias() = ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x) *
                       ConstVecMap<T>(dx + k * n_x, n_x);
-        if (k < horizon - 1)
+        if (k < horizon)
             o.noalias() += ConstMatMap<T>(prob.N + k * sz_cu, n_c, n_u) *
                            ConstVecMap<T>(du + k * n_u, n_u);
     }
@@ -174,8 +173,8 @@ Stationarity<T> QpStationarity(const QpParameters<T>& params,
                                    std::max(std::abs(lin[j]), std::abs(a[j]))));
         }
     };
-    for (int k = 1; k < horizon; ++k) {
-        const bool last = k == horizon - 1;
+    for (int k = 1; k <= horizon; ++k) {
+        const bool last = k == horizon;
         ConstVecMap<T> dxk(dx + k * n_x, n_x), xk(xi + k * n_c, n_c);
         hx.noalias() = ConstMatMap<T>(prob.Q + k * sz_xx, n_x, n_x) * dxk;
         ay = -ConstVecMap<T>(mu + k * n_x, n_x);
@@ -195,7 +194,7 @@ Stationarity<T> QpStationarity(const QpParameters<T>& params,
         }
         acc(hx, prob.q + k * n_x, ay);
     }
-    for (int k = 0; k < horizon - 1; ++k) {
+    for (int k = 0; k < horizon; ++k) {
         ConstVecMap<T> duk(du + k * n_u, n_u);
         hu.noalias() = ConstMatMap<T>(prob.R + k * sz_uu, n_u, n_u) * duk;
         hu += params.lqr.gamma * duk;

@@ -100,12 +100,12 @@ void RiccatiBackwardSingle(const LqrParameters<T>& params,
     VecMap<T> lin(state.lin, n_x);
     MatMap<T> W(state.W, n_ext, n_cols), Ws(state.Ws, n_ext, n_cols);
 
-    MatMap<T>(sol.P + (horizon - 1) * sz_xx, n_x, n_x) =
-        ConstMatMap<T>(prob.Q + (horizon - 1) * sz_xx, n_x, n_x);
-    VecMap<T>(sol.p + (horizon - 1) * n_x, n_x) =
-        ConstVecMap<T>(prob.q + (horizon - 1) * n_x, n_x);
+    MatMap<T>(sol.P + horizon * sz_xx, n_x, n_x) =
+        ConstMatMap<T>(prob.Q + horizon * sz_xx, n_x, n_x);
+    VecMap<T>(sol.p + horizon * n_x, n_x) =
+        ConstVecMap<T>(prob.q + horizon * n_x, n_x);
 
-    for (int k = (horizon - 1) - 1; k >= 0; --k) {
+    for (int k = horizon - 1; k >= 0; --k) {
         ConstMatMap<T> Ak(prob.A + k * sz_xx, n_x, n_x),
             Bk(prob.B + k * sz_xu, n_x, n_u);
         ConstMatMap<T> Pn(sol.P + (k + 1) * sz_xx, n_x, n_x);
@@ -199,9 +199,9 @@ void RiccatiLinearBackwardSingle(const LqrProblemSingle<T>& prob,
     VecMap<T> rext(state.W, n_ext);  // r_ext = [r'; d]
     VecMap<T> kext(state.Ws, n_ext);
 
-    VecMap<T>(sol.p + (horizon - 1) * n_x, n_x) =
-        ConstVecMap<T>(prob.q + (horizon - 1) * n_x, n_x);
-    for (int k = (horizon - 1) - 1; k >= 0; --k) {
+    VecMap<T>(sol.p + horizon * n_x, n_x) =
+        ConstVecMap<T>(prob.q + horizon * n_x, n_x);
+    for (int k = horizon - 1; k >= 0; --k) {
         ConstMatMap<T> Ak(prob.A + k * sz_xx, n_x, n_x),
             Bk(prob.B + k * sz_xu, n_x, n_u);
         VecMap<T> pk(sol.p + k * n_x, n_x);
@@ -251,7 +251,7 @@ void RiccatiForwardSingle(const LqrProblemSingle<T>& prob,
                  sz_hx = static_cast<size_t>(n_h) * n_x;
 
     VecMap<T>(sol.dx, n_x).setZero();
-    for (int k = 0; k < (horizon - 1); ++k) {
+    for (int k = 0; k < horizon; ++k) {
         VecMap<T> dxk(sol.dx + k * n_x, n_x), dxn(sol.dx + (k + 1) * n_x, n_x),
             duk(sol.du + k * n_u, n_u);
         duk = ConstVecMap<T>(sol.ku + k * n_u, n_u);
@@ -265,7 +265,7 @@ void RiccatiForwardSingle(const LqrProblemSingle<T>& prob,
         dxn.noalias() += ConstMatMap<T>(prob.A + k * sz_xx, n_x, n_x) * dxk;
         dxn.noalias() += ConstMatMap<T>(prob.B + k * sz_xu, n_x, n_u) * duk;
     }
-    for (int k = 0; k <= (horizon - 1); ++k) {
+    for (int k = 0; k <= horizon; ++k) {
         VecMap<T> muk(sol.mu + k * n_x, n_x);
         muk = ConstVecMap<T>(sol.p + k * n_x, n_x);
         muk.noalias() += ConstMatMap<T>(sol.P + k * sz_xx, n_x, n_x) *

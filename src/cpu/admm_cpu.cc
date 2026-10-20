@@ -53,15 +53,15 @@ void AdmmProjectUpdate(const QpProblemSingle<T>& prob,
                        const AdmmParameters<T>& params, const T* z_prev,
                        const T* w, T* dx_prev, T* du_prev, T* mu_prev,
                        T* nu_prev) {
-    const int horizon = prob.horizon, n_rows = horizon * prob.n_c,
+    const int horizon = prob.horizon, n_rows = (horizon + 1) * prob.n_c,
               n_h = has_eq ? prob.n_h : 0;
     const T a = params.alpha;
     const T* rho = sol.rho;
     T *z = sol.z, *xi = sol.ineq_mult;
-    Relax(a, horizon * prob.n_x, sol.dx, dx_prev);
-    Relax(a, (horizon - 1) * prob.n_u, sol.du, du_prev);
-    Relax(a, horizon * prob.n_x, sol.mu, mu_prev);
-    Relax(a, (horizon - 1) * n_h, sol.nu, nu_prev);
+    Relax(a, (horizon + 1) * prob.n_x, sol.dx, dx_prev);
+    Relax(a, horizon * prob.n_u, sol.du, du_prev);
+    Relax(a, (horizon + 1) * prob.n_x, sol.mu, mu_prev);
+    Relax(a, horizon * n_h, sol.nu, nu_prev);
     for (int idx = 0; idx < n_rows; ++idx) {
         const T zhat = a * w[idx] + (T(1) - a) * z_prev[idx];
         const T lo = prob.lb[idx] - prob.n[idx],
@@ -78,7 +78,7 @@ template <class T, bool has_eq>
 Residuals<T> AdmmResiduals(const AdmmParameters<T>& params,
                            const QpProblemSingle<T>& prob,
                            const AdmmSolutionSingle<T>& sol, T* tmp) {
-    const int n_rows = prob.horizon * prob.n_c;
+    const int n_rows = (prob.horizon + 1) * prob.n_c;
     const T* z = sol.z;
     ConstraintEval(prob, sol.dx, sol.du, tmp);
     Residuals<T> r{T(0), T(0), T(0), T(0)};
@@ -140,9 +140,8 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
     const size_t nb = prob.n_batch, H = prob.horizon, n_x = prob.n_x,
                  n_u = prob.n_u, n_c = prob.n_c;
     // Batch-level augmented cost, indexed by AtBatchIdx on MakeAugProblem().
-    std::vector<T> Qc(nb * H * n_x * n_x), qc(nb * H * n_x),
-        Rc(nb * (H - 1) * n_u * n_u), rc(nb * (H - 1) * n_u),
-        Sc(nb * (H - 1) * n_u * n_x);
+    std::vector<T> Qc(nb * (H + 1) * n_x * n_x), qc(nb * (H + 1) * n_x),
+        Rc(nb * H * n_u * n_u), rc(nb * H * n_u), Sc(nb * H * n_u * n_x);
     const AugBuffers<T> aug_all{Qc.data(), qc.data(), Rc.data(), rc.data(),
                                 Sc.data()};
     const LqrProblem<T> aug_prob = MakeAugProblem(prob, aug_all);
@@ -150,12 +149,12 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
     // Inner LQR outputs that are not part of the QP solution; Ku, P are read
     // back by RiccatiLinearBackwardSingle.
 
-    std::vector<T> Ku(nb * (H - 1) * n_u * n_x);
-    std::vector<T> ku(nb * (H - 1) * n_u);
-    std::vector<T> P(nb * H * n_x * n_x);
-    std::vector<T> p(nb * H * n_x);
-    std::vector<T> Knu(nb * (H - 1) * n_h * n_x);
-    std::vector<T> knu(nb * (H - 1) * n_h);
+    std::vector<T> Ku(nb * H * n_u * n_x);
+    std::vector<T> ku(nb * H * n_u);
+    std::vector<T> P(nb * (H + 1) * n_x * n_x);
+    std::vector<T> p(nb * (H + 1) * n_x);
+    std::vector<T> Knu(nb * H * n_h * n_x);
+    std::vector<T> knu(nb * H * n_h);
 
     // Temporary buffer to generate const lqr_sol
     LqrSolution<T> lqr_buf{};
@@ -174,17 +173,17 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
         const int n_ext = static_cast<int>(n_u) + n_h;
         std::vector<unsigned char> riccati_slice(
             RiccatiState<T>::Bytes(n_x, n_u, n_ext, false));
-        std::vector<T> riccati_fac((H - 1) * n_ext * n_ext);
-        std::vector<int> riccati_piv((H - 1) * n_ext);
+        std::vector<T> riccati_fac(H * n_ext * n_ext);
+        std::vector<int> riccati_piv(H * n_ext);
         const RiccatiState<T> state(riccati_slice.data(), n_x, n_u, n_ext,
                                     riccati_fac.data(), riccati_piv.data());
-        std::vector<T> dx_prev(H * n_x), du_prev((H - 1) * n_u),
-            mu_prev(H * n_x), nu_prev((H - 1) * n_h), z_prev(H * n_c),
-            tmp(H * n_c);
+        std::vector<T> dx_prev((H + 1) * n_x), du_prev(H * n_u),
+            mu_prev((H + 1) * n_x), nu_prev(H * n_h), z_prev((H + 1) * n_c),
+            tmp((H + 1) * n_c);
 
 #pragma omp for schedule(dynamic)
         for (size_t i = 0; i < nb; ++i) {
-            const int n_rows = static_cast<int>(H * n_c);
+            const int n_rows = static_cast<int>((H + 1) * n_c);
             const QpProblemSingle<T> prob_i = prob.AtBatchIdx(i);
             const AdmmSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
             const LqrProblemSingle<T> aug_i = aug_prob.AtBatchIdx(i);

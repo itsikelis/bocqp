@@ -17,10 +17,9 @@ struct AugBuffers {
     __host__ __device__ AugBuffers ForItem(const QpProblem<T>& prob,
                                            size_t i) const {
         const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
-        return {Qc + i * horizon * n_x * n_x, qc + i * horizon * n_x,
-                Rc + i * (horizon - 1) * n_u * n_u,
-                rc + i * (horizon - 1) * n_u,
-                Sc + i * (horizon - 1) * n_u * n_x};
+        return {Qc + i * (horizon + 1) * n_x * n_x,
+                qc + i * (horizon + 1) * n_x, Rc + i * horizon * n_u * n_u,
+                rc + i * horizon * n_u, Sc + i * horizon * n_u * n_x};
     }
 };
 
@@ -62,7 +61,7 @@ __host__ __device__ LqrSolution<T> MakeLqrSolution(const QpSolution<T>& sol,
 }
 
 // Q_c = Q + M^T diag(w) M + sigma I,  R_c = R + N^T diag(w) N + sigma I,  S_c =
-// S + N^T diag(w) M. w is a per-row weight [horizon, n_c] (ADMM: rho; IPM:
+// S + N^T diag(w) M. w is a per-row weight [horizon+1, n_c] (ADMM: rho; IPM:
 // lambda / s). All stages in parallel.
 template <class T>
 __device__ void AugmentQuadratic(const QpProblemSingle<T>& prob, const T* w,
@@ -74,7 +73,8 @@ __device__ void AugmentQuadratic(const QpProblemSingle<T>& prob, const T* w,
                  sz_ux = static_cast<size_t>(n_u) * n_x,
                  sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
-    for (size_t idx = threadIdx.x; idx < horizon * sz_xx; idx += blockDim.x) {
+    for (size_t idx = threadIdx.x; idx < (horizon + 1) * sz_xx;
+         idx += blockDim.x) {
         const size_t k = idx / sz_xx;
         const int a = (idx % sz_xx) / n_x, b = idx % n_x;
         const T* Mk = prob.M + k * sz_cx;
@@ -84,8 +84,7 @@ __device__ void AugmentQuadratic(const QpProblemSingle<T>& prob, const T* w,
             s += Mk[j * n_x + a] * wk[j] * Mk[j * n_x + b];
         aug.Qc[idx] = s;
     }
-    for (size_t idx = threadIdx.x; idx < (horizon - 1) * sz_uu;
-         idx += blockDim.x) {
+    for (size_t idx = threadIdx.x; idx < horizon * sz_uu; idx += blockDim.x) {
         const size_t k = idx / sz_uu;
         const int a = (idx % sz_uu) / n_u, b = idx % n_u;
         const T* Nk = prob.N + k * sz_cu;
@@ -95,8 +94,7 @@ __device__ void AugmentQuadratic(const QpProblemSingle<T>& prob, const T* w,
             s += Nk[j * n_u + a] * wk[j] * Nk[j * n_u + b];
         aug.Rc[idx] = s;
     }
-    for (size_t idx = threadIdx.x; idx < (horizon - 1) * sz_ux;
-         idx += blockDim.x) {
+    for (size_t idx = threadIdx.x; idx < horizon * sz_ux; idx += blockDim.x) {
         const size_t k = idx / sz_ux;
         const int a = (idx % sz_ux) / n_x, b = idx % n_x;
         const T* Mk = prob.M + k * sz_cx;
@@ -111,7 +109,7 @@ __device__ void AugmentQuadratic(const QpProblemSingle<T>& prob, const T* w,
 }
 
 // q_c = q + M^T g - sigma dx_ref,  r_c = r + N^T g - sigma du_ref,  g per row
-// [horizon, n_c].
+// [horizon+1, n_c].
 template <class T>
 __device__ void AugmentLinear(const QpProblemSingle<T>& prob, const T* g,
                               T sigma, const T* dx_ref, const T* du_ref,
@@ -120,14 +118,14 @@ __device__ void AugmentLinear(const QpProblemSingle<T>& prob, const T* g,
               n_c = prob.n_c;
     const size_t sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
-    for (int idx = threadIdx.x; idx < horizon * n_x; idx += blockDim.x) {
+    for (int idx = threadIdx.x; idx < (horizon + 1) * n_x; idx += blockDim.x) {
         const int k = idx / n_x, a = idx % n_x;
         const T* Mk = prob.M + k * sz_cx;
         T s = prob.q[idx] - sigma * dx_ref[idx];
         for (int j = 0; j < n_c; ++j) s += Mk[j * n_x + a] * g[k * n_c + j];
         aug.qc[idx] = s;
     }
-    for (int idx = threadIdx.x; idx < (horizon - 1) * n_u; idx += blockDim.x) {
+    for (int idx = threadIdx.x; idx < horizon * n_u; idx += blockDim.x) {
         const int k = idx / n_u, a = idx % n_u;
         const T* Nk = prob.N + k * sz_cu;
         T s = prob.r[idx] - sigma * du_ref[idx];
@@ -138,18 +136,18 @@ __device__ void AugmentLinear(const QpProblemSingle<T>& prob, const T* g,
 }
 
 // out_k = M_k dx_k + N_k du_k (no offset n; terminal stage: M only), out
-// [horizon, n_c].
+// [horizon+1, n_c].
 template <class T>
 __device__ void ConstraintEval(const QpProblemSingle<T>& prob, const T* dx,
                                const T* du, T* out) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
               n_c = prob.n_c;
-    for (int idx = threadIdx.x; idx < horizon * n_c; idx += blockDim.x) {
+    for (int idx = threadIdx.x; idx < (horizon + 1) * n_c; idx += blockDim.x) {
         const int k = idx / n_c;
         const T* Mrow = prob.M + static_cast<size_t>(idx) * n_x;
         T s = T(0);
         for (int a = 0; a < n_x; ++a) s += Mrow[a] * dx[k * n_x + a];
-        if (k < horizon - 1) {
+        if (k < horizon) {
             const T* Nrow = prob.N + static_cast<size_t>(idx) * n_u;
             for (int a = 0; a < n_u; ++a) s += Nrow[a] * du[k * n_u + a];
         }
@@ -190,9 +188,9 @@ __device__ Stationarity<T> QpStationarity(const QpParameters<T>& params,
                  sz_hx = static_cast<size_t>(n_h) * n_x,
                  sz_hu = static_cast<size_t>(n_h) * n_u;
     T rmax = T(0), nmax = T(0);
-    for (int idx = threadIdx.x; idx < horizon * n_xu; idx += blockDim.x) {
+    for (int idx = threadIdx.x; idx < (horizon + 1) * n_xu; idx += blockDim.x) {
         const int k = idx / n_xu, col = idx % n_xu;
-        const bool last = k == horizon - 1;
+        const bool last = k == horizon;
         T hx = T(0), lin, ay = T(0);
         if (col < n_x) {
             if (k == 0) continue;

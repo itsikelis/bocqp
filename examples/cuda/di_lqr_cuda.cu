@@ -51,23 +51,23 @@ struct DeviceArray {
 int main() {
     // n_batch double integrators that differ only in their initial position,
     // spread over [-2, 2]. Every array is row-major [n_batch, stage, ...].
-    constexpr size_t n_batch = 64, horizon = 60, n_x = 2, n_u = 1;
-    constexpr size_t K = horizon - 1;  // stages with a control
+    constexpr size_t n_batch = 64, horizon = 59, n_x = 2, n_u = 1;
     constexpr double dt = 0.1;
     std::vector<double> x0(n_batch * n_x, 0.0);
     for (size_t i = 0; i < n_batch; ++i)
         x0[i * n_x + 0] = -2.0 + 4.0 * i / (n_batch - 1);
 
     // Dynamics and cost.
-    std::vector<double> A(n_batch * K * n_x * n_x), B(n_batch * K * n_x * n_u),
-        b(n_batch * K * n_x, 0.0);
-    std::vector<double> Q(n_batch * horizon * n_x * n_x, 0.0),
-        q(n_batch * horizon * n_x, 0.0);
-    std::vector<double> R(n_batch * K * n_u * n_u), r(n_batch * K * n_u, 0.0);
-    std::vector<double> S(n_batch * K * n_u * n_x, 0.0);
+    std::vector<double> A(n_batch * horizon * n_x * n_x),
+        B(n_batch * horizon * n_x * n_u), b(n_batch * horizon * n_x, 0.0);
+    std::vector<double> Q(n_batch * (horizon + 1) * n_x * n_x, 0.0),
+        q(n_batch * (horizon + 1) * n_x, 0.0);
+    std::vector<double> R(n_batch * horizon * n_u * n_u),
+        r(n_batch * horizon * n_u, 0.0);
+    std::vector<double> S(n_batch * horizon * n_u * n_x, 0.0);
     for (size_t i = 0; i < n_batch; ++i) {
-        for (size_t k = 0; k < K; ++k) {
-            const size_t ik = i * K + k;
+        for (size_t k = 0; k < horizon; ++k) {
+            const size_t ik = i * horizon + k;
             A[ik * 4 + 0] = 1.0;
             A[ik * 4 + 1] = dt;
             A[ik * 4 + 2] = 0.0;
@@ -76,19 +76,19 @@ int main() {
             B[ik * 2 + 1] = dt;
             R[ik] = 0.1;
         }
-        for (size_t k = 0; k < horizon; ++k) {
-            const size_t ik = i * horizon + k;
+        for (size_t k = 0; k <= horizon; ++k) {
+            const size_t ik = i * (horizon + 1) + k;
             const double w =
-                k == horizon - 1 ? 10.0 : 1.0;  // heavier terminal cost
+                k == horizon ? 10.0 : 1.0;  // heavier terminal cost
             Q[ik * 4 + 0] = 10.0 * w;
             Q[ik * 4 + 3] = 1.0 * w;
         }
         // dx_0 is fixed to 0, so the initial state enters through b_0:
         // dx_1 = A x0 + B du_0.
-        const double* A0 = &A[i * K * n_x * n_x];
+        const double* A0 = &A[i * horizon * n_x * n_x];
         const double* x0i = &x0[i * n_x];
-        b[i * K * n_x + 0] = A0[0] * x0i[0] + A0[1] * x0i[1];
-        b[i * K * n_x + 1] = A0[2] * x0i[0] + A0[3] * x0i[1];
+        b[i * horizon * n_x + 0] = A0[0] * x0i[0] + A0[1] * x0i[1];
+        b[i * horizon * n_x + 1] = A0[2] * x0i[0] + A0[3] * x0i[1];
     }
 
     // Problem data on the device.
@@ -115,13 +115,13 @@ int main() {
 
     // Solution buffers on the device; the recursion writes every output.
     const DeviceArray<double> d_dx(
-        std::vector<double>(n_batch * horizon * n_x, 0.0)),
-        d_du(std::vector<double>(n_batch * K * n_u, 0.0)),
-        d_Ku(std::vector<double>(n_batch * K * n_u * n_x, 0.0)),
-        d_ku(std::vector<double>(n_batch * K * n_u, 0.0)),
-        d_P(std::vector<double>(n_batch * horizon * n_x * n_x, 0.0)),
-        d_p(std::vector<double>(n_batch * horizon * n_x, 0.0)),
-        d_mu(std::vector<double>(n_batch * horizon * n_x, 0.0));
+        std::vector<double>(n_batch * (horizon + 1) * n_x, 0.0)),
+        d_du(std::vector<double>(n_batch * horizon * n_u, 0.0)),
+        d_Ku(std::vector<double>(n_batch * horizon * n_u * n_x, 0.0)),
+        d_ku(std::vector<double>(n_batch * horizon * n_u, 0.0)),
+        d_P(std::vector<double>(n_batch * (horizon + 1) * n_x * n_x, 0.0)),
+        d_p(std::vector<double>(n_batch * (horizon + 1) * n_x, 0.0)),
+        d_mu(std::vector<double>(n_batch * (horizon + 1) * n_x, 0.0));
 
     diffsqp::LqrSolution<double> sol{};
     sol.dx = d_dx.ptr;
@@ -146,9 +146,9 @@ int main() {
     double max_u = 0.0, max_v = 0.0, max_dyn = 0.0;
     std::printf("%6s %9s %9s %9s\n", "item", "x0", "pos_end", "vel_end");
     for (size_t i = 0; i < n_batch; ++i) {
-        for (size_t k = 0; k < K; ++k) {
-            const size_t ik = i * K + k;
-            const double* x = &dx[(i * horizon + k) * n_x];
+        for (size_t k = 0; k < horizon; ++k) {
+            const size_t ik = i * horizon + k;
+            const double* x = &dx[(i * (horizon + 1) + k) * n_x];
             const double* x_next = x + n_x;
             const double* Ak = &A[ik * n_x * n_x];
             const double* Bk = &B[ik * n_x * n_u];
@@ -160,10 +160,10 @@ int main() {
             }
             max_u = std::fmax(max_u, std::fabs(du[ik]));
         }
-        for (size_t k = 1; k < horizon; ++k)
-            max_v =
-                std::fmax(max_v, std::fabs(dx[(i * horizon + k) * n_x + 1]));
-        const double* end = &dx[(i * horizon + horizon - 1) * n_x];
+        for (size_t k = 1; k <= horizon; ++k)
+            max_v = std::fmax(max_v,
+                              std::fabs(dx[(i * (horizon + 1) + k) * n_x + 1]));
+        const double* end = &dx[(i * (horizon + 1) + horizon) * n_x];
         if (i % 16 == 0 || i == n_batch - 1)
             std::printf("%6zu %9.4f %9.4f %9.4f\n", i, x0[i * n_x], end[0],
                         end[1]);

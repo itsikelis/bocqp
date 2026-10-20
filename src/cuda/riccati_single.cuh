@@ -42,13 +42,12 @@ __device__ void RiccatiBackwardSingle(const LqrParameters<T>& params,
       *Ws = state.Ws;
 
     for (int idx = tid; idx < static_cast<int>(sz_xx); idx += n_threads)
-        sol.P[(horizon - 1) * sz_xx + idx] =
-            prob.Q[(horizon - 1) * sz_xx + idx];
+        sol.P[horizon * sz_xx + idx] = prob.Q[horizon * sz_xx + idx];
     for (int idx = tid; idx < n_x; idx += n_threads)
-        sol.p[(horizon - 1) * n_x + idx] = prob.q[(horizon - 1) * n_x + idx];
+        sol.p[horizon * n_x + idx] = prob.q[horizon * n_x + idx];
     __syncthreads();
 
-    for (int k = (horizon - 1) - 1; k >= 0; --k) {
+    for (int k = horizon - 1; k >= 0; --k) {
         const T* Ak = prob.A + k * sz_xx;
         const T* Bk = prob.B + k * sz_xu;
         const T* Pn = sol.P + (k + 1) * sz_xx;
@@ -180,10 +179,10 @@ __device__ void RiccatiLinearBackwardSingle(const LqrProblemSingle<T>& prob,
     const int* piv = state.piv;
 
     for (int idx = tid; idx < n_x; idx += n_threads)
-        sol.p[(horizon - 1) * n_x + idx] = prob.q[(horizon - 1) * n_x + idx];
+        sol.p[horizon * n_x + idx] = prob.q[horizon * n_x + idx];
     __syncthreads();
 
-    for (int k = (horizon - 1) - 1; k >= 0; --k) {
+    for (int k = horizon - 1; k >= 0; --k) {
         const T* Ak = prob.A + k * sz_xx;
         const T* Bk = prob.B + k * sz_xu;
         const T* Pn = sol.P + (k + 1) * sz_xx;
@@ -246,7 +245,7 @@ __device__ void RiccatiForwardSingle(const LqrProblemSingle<T>& prob,
 
     for (int idx = tid; idx < n_x; idx += n_threads) sol.dx[idx] = T(0);
     __syncthreads();
-    for (int k = 0; k < (horizon - 1); ++k) {
+    for (int k = 0; k < horizon; ++k) {
         T* dxk = sol.dx + k * n_x;
         T* dxn = sol.dx + (k + 1) * n_x;
         T* duk = sol.du + k * n_u;
@@ -270,10 +269,10 @@ __device__ void RiccatiForwardSingle(const LqrProblemSingle<T>& prob,
                            true);
     }
 
-    for (int idx = tid; idx < horizon * n_x; idx += n_threads)
+    for (int idx = tid; idx < (horizon + 1) * n_x; idx += n_threads)
         sol.mu[idx] = sol.p[idx];
     __syncthreads();
-    for (int k = 0; k < horizon; ++k)
+    for (int k = 0; k <= horizon; ++k)
         Gemm<false, false>(n_x, 1, n_x, sol.P + k * sz_xx, n_x,
                            sol.dx + k * n_x, 1, sol.mu + k * n_x, 1, true);
 }

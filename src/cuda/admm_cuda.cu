@@ -15,11 +15,11 @@ struct AdmmWorkspace {
     AugBuffers<T> aug;   // Q_c, q_c, R_c, r_c, S_c
     LqrSolution<T> lqr;  // Ku, ku, P, p, Knu, knu of the inner LQR (dx, du,
                          // mu, nu are those of the QP solution)
-    T* fac;    // [n_batch, horizon-1, n_ext, n_ext] stage factors of R' / R_ext
-    int* piv;  // [n_batch, horizon-1, n_ext]
+    T* fac;    // [n_batch, horizon, n_ext, n_ext] stage factors of R' / R_ext
+    int* piv;  // [n_batch, horizon, n_ext]
     T *dx_prev, *du_prev, *mu_prev,
         *nu_prev;     // relaxed iterates of the previous iteration
-    T *z_prev, *tmp;  // [n_batch, horizon, n_c]
+    T *z_prev, *tmp;  // [n_batch, horizon+1, n_c]
 };
 
 // Byte layout of AdmmWorkspace; `base == nullptr` only computes the size.
@@ -38,25 +38,25 @@ size_t AdmmWorkspaceLayout(const QpProblem<T>& prob, int n_h,
         return reinterpret_cast<T*>(take(count, sizeof(T)));
     };
     AdmmWorkspace<T> w{};
-    w.aug.Qc = alloc_t(nb * H * n_x * n_x);
-    w.aug.qc = alloc_t(nb * H * n_x);
-    w.aug.Rc = alloc_t(nb * (H - 1) * n_u * n_u);
-    w.aug.rc = alloc_t(nb * (H - 1) * n_u);
-    w.aug.Sc = alloc_t(nb * (H - 1) * n_u * n_x);
-    w.lqr.Ku = alloc_t(nb * (H - 1) * n_u * n_x);
-    w.lqr.ku = alloc_t(nb * (H - 1) * n_u);
-    w.lqr.P = alloc_t(nb * H * n_x * n_x);
-    w.lqr.p = alloc_t(nb * H * n_x);
-    w.lqr.Knu = alloc_t(nb * (H - 1) * n_h * n_x);
-    w.lqr.knu = alloc_t(nb * (H - 1) * n_h);
-    w.fac = alloc_t(nb * (H - 1) * n_ext * n_ext);
-    w.piv = reinterpret_cast<int*>(take(nb * (H - 1) * n_ext, sizeof(int)));
-    w.dx_prev = alloc_t(nb * H * n_x);
-    w.du_prev = alloc_t(nb * (H - 1) * n_u);
-    w.mu_prev = alloc_t(nb * H * n_x);
-    w.nu_prev = alloc_t(nb * (H - 1) * n_h);
-    w.z_prev = alloc_t(nb * H * n_c);
-    w.tmp = alloc_t(nb * H * n_c);
+    w.aug.Qc = alloc_t(nb * (H + 1) * n_x * n_x);
+    w.aug.qc = alloc_t(nb * (H + 1) * n_x);
+    w.aug.Rc = alloc_t(nb * H * n_u * n_u);
+    w.aug.rc = alloc_t(nb * H * n_u);
+    w.aug.Sc = alloc_t(nb * H * n_u * n_x);
+    w.lqr.Ku = alloc_t(nb * H * n_u * n_x);
+    w.lqr.ku = alloc_t(nb * H * n_u);
+    w.lqr.P = alloc_t(nb * (H + 1) * n_x * n_x);
+    w.lqr.p = alloc_t(nb * (H + 1) * n_x);
+    w.lqr.Knu = alloc_t(nb * H * n_h * n_x);
+    w.lqr.knu = alloc_t(nb * H * n_h);
+    w.fac = alloc_t(nb * H * n_ext * n_ext);
+    w.piv = reinterpret_cast<int*>(take(nb * H * n_ext, sizeof(int)));
+    w.dx_prev = alloc_t(nb * (H + 1) * n_x);
+    w.du_prev = alloc_t(nb * H * n_u);
+    w.mu_prev = alloc_t(nb * (H + 1) * n_x);
+    w.nu_prev = alloc_t(nb * H * n_h);
+    w.z_prev = alloc_t(nb * (H + 1) * n_c);
+    w.tmp = alloc_t(nb * (H + 1) * n_c);
     if (ws) *ws = w;
     return off;
 }
@@ -111,14 +111,14 @@ __device__ void AdmmProjectUpdate(const QpProblemSingle<T>& prob,
                                   const T* z_prev, const T* w, T* dx_prev,
                                   T* du_prev, T* mu_prev, T* nu_prev) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_rows = horizon * prob.n_c, n_h = has_eq ? prob.n_h : 0;
+              n_rows = (horizon + 1) * prob.n_c, n_h = has_eq ? prob.n_h : 0;
     const T a = params.alpha;
     const T* rho = sol.rho;
     T *z = sol.z, *xi = sol.ineq_mult;
-    Relax(a, horizon * n_x, sol.dx, dx_prev);
-    Relax(a, (horizon - 1) * n_u, sol.du, du_prev);
-    Relax(a, horizon * n_x, sol.mu, mu_prev);
-    Relax(a, (horizon - 1) * n_h, sol.nu, nu_prev);
+    Relax(a, (horizon + 1) * n_x, sol.dx, dx_prev);
+    Relax(a, horizon * n_u, sol.du, du_prev);
+    Relax(a, (horizon + 1) * n_x, sol.mu, mu_prev);
+    Relax(a, horizon * n_h, sol.nu, nu_prev);
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
         const T zhat = a * w[idx] + (T(1) - a) * z_prev[idx];
         const T lo = prob.lb[idx] - prob.n[idx],
@@ -145,7 +145,7 @@ __device__ Residuals<T> AdmmResiduals(const AdmmParameters<T>& params,
                                       const QpProblemSingle<T>& prob,
                                       const AdmmSolutionSingle<T>& sol,
                                       T* tmp) {
-    const int n_rows = prob.horizon * prob.n_c;
+    const int n_rows = (prob.horizon + 1) * prob.n_c;
     const T* z = sol.z;
     ConstraintEval(prob, sol.dx, sol.du, tmp);
     T rp = T(0), np = T(0);
@@ -212,7 +212,7 @@ __global__ void AdmmKernel(AdmmParameters<T> params, AdmmProblem<T> prob,
                            unsigned char* gscratch, size_t item_bytes) {
     const size_t i = blockIdx.x;
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_rows = horizon * prob.n_c, n_h = has_eq ? prob.n_h : 0,
+              n_rows = (horizon + 1) * prob.n_c, n_h = has_eq ? prob.n_h : 0,
               n_ext = n_u + n_h;
 
     const QpProblemSingle<T> prob_i = prob.AtBatchIdx(i);
@@ -228,22 +228,22 @@ __global__ void AdmmKernel(AdmmParameters<T> params, AdmmProblem<T> prob,
     T* xi = sol_i.ineq_mult;
     T* z_prev = ws.z_prev + i * n_rows;
     T* tmp = ws.tmp + i * n_rows;
-    T* dx_prev = ws.dx_prev + i * horizon * n_x;
-    T* du_prev = ws.du_prev + i * (horizon - 1) * n_u;
-    T* mu_prev = ws.mu_prev + i * horizon * n_x;
-    T* nu_prev = ws.nu_prev + i * (horizon - 1) * n_h;
-    T* fac = ws.fac + i * (horizon - 1) * n_ext * n_ext;
-    int* piv = ws.piv + i * (horizon - 1) * n_ext;
+    T* dx_prev = ws.dx_prev + i * (horizon + 1) * n_x;
+    T* du_prev = ws.du_prev + i * horizon * n_u;
+    T* mu_prev = ws.mu_prev + i * (horizon + 1) * n_x;
+    T* nu_prev = ws.nu_prev + i * horizon * n_h;
+    T* fac = ws.fac + i * horizon * n_ext * n_ext;
+    int* piv = ws.piv + i * horizon * n_ext;
     const RiccatiState<T> state(BlockScratch(gscratch, item_bytes), n_x, n_u,
                                 n_ext, fac, piv);
 
-    for (int idx = threadIdx.x; idx < horizon * n_x; idx += blockDim.x)
+    for (int idx = threadIdx.x; idx < (horizon + 1) * n_x; idx += blockDim.x)
         dx_prev[idx] = sol_i.dx[idx];
-    for (int idx = threadIdx.x; idx < (horizon - 1) * n_u; idx += blockDim.x)
+    for (int idx = threadIdx.x; idx < horizon * n_u; idx += blockDim.x)
         du_prev[idx] = sol_i.du[idx];
-    for (int idx = threadIdx.x; idx < horizon * n_x; idx += blockDim.x)
+    for (int idx = threadIdx.x; idx < (horizon + 1) * n_x; idx += blockDim.x)
         mu_prev[idx] = sol_i.mu[idx];
-    for (int idx = threadIdx.x; idx < (horizon - 1) * n_h; idx += blockDim.x)
+    for (int idx = threadIdx.x; idx < horizon * n_h; idx += blockDim.x)
         nu_prev[idx] = sol_i.nu[idx];
     T rho_bar = *sol_i.rho_bar > T(0) ? *sol_i.rho_bar : params.rho0;
     rho_bar = fmin(fmax(rho_bar, params.rho_min), params.rho_max);

@@ -23,8 +23,7 @@
 int main() {
     // n_batch double integrators that differ only in their initial position,
     // spread over [-2, 2]. Every array is row-major [n_batch, stage, ...].
-    constexpr size_t n_batch = 64, horizon = 60, n_x = 2, n_u = 1, n_c = 2;
-    constexpr size_t K = horizon - 1;  // stages with a control
+    constexpr size_t n_batch = 64, horizon = 59, n_x = 2, n_u = 1, n_c = 2;
     constexpr double dt = 0.1, u_max = 1.0, v_max = 0.5;
     const double inf = std::numeric_limits<double>::infinity();
     std::vector<double> x0(n_batch * n_x, 0.0);
@@ -32,23 +31,24 @@ int main() {
         x0[i * n_x + 0] = -2.0 + 4.0 * i / (n_batch - 1);
 
     // Dynamics and cost.
-    std::vector<double> A(n_batch * K * n_x * n_x), B(n_batch * K * n_x * n_u),
-        b(n_batch * K * n_x, 0.0);
-    std::vector<double> Q(n_batch * horizon * n_x * n_x, 0.0),
-        q(n_batch * horizon * n_x, 0.0);
-    std::vector<double> R(n_batch * K * n_u * n_u), r(n_batch * K * n_u, 0.0);
-    std::vector<double> S(n_batch * K * n_u * n_x, 0.0);
+    std::vector<double> A(n_batch * horizon * n_x * n_x),
+        B(n_batch * horizon * n_x * n_u), b(n_batch * horizon * n_x, 0.0);
+    std::vector<double> Q(n_batch * (horizon + 1) * n_x * n_x, 0.0),
+        q(n_batch * (horizon + 1) * n_x, 0.0);
+    std::vector<double> R(n_batch * horizon * n_u * n_u),
+        r(n_batch * horizon * n_u, 0.0);
+    std::vector<double> S(n_batch * horizon * n_u * n_x, 0.0);
     // Inequalities lb <= M dx + N du + n <= ub, n_c = 2 rows per stage:
     //   row 0: |u_k| <= u_max (N picks u; unbounded at the terminal stage,
     //          which has no control)
     //   row 1: |v_k| <= v_max (M picks the velocity)
-    std::vector<double> M(n_batch * horizon * n_c * n_x, 0.0),
-        N(n_batch * K * n_c * n_u, 0.0);
-    std::vector<double> n(n_batch * horizon * n_c, 0.0),
-        lb(n_batch * horizon * n_c), ub(n_batch * horizon * n_c);
+    std::vector<double> M(n_batch * (horizon + 1) * n_c * n_x, 0.0),
+        N(n_batch * horizon * n_c * n_u, 0.0);
+    std::vector<double> n(n_batch * (horizon + 1) * n_c, 0.0),
+        lb(n_batch * (horizon + 1) * n_c), ub(n_batch * (horizon + 1) * n_c);
     for (size_t i = 0; i < n_batch; ++i) {
-        for (size_t k = 0; k < K; ++k) {
-            const size_t ik = i * K + k;
+        for (size_t k = 0; k < horizon; ++k) {
+            const size_t ik = i * horizon + k;
             A[ik * 4 + 0] = 1.0;
             A[ik * 4 + 1] = dt;
             A[ik * 4 + 2] = 0.0;
@@ -58,14 +58,14 @@ int main() {
             R[ik] = 0.1;
             N[(ik * n_c + 0) * n_u + 0] = 1.0;
         }
-        for (size_t k = 0; k < horizon; ++k) {
-            const size_t ik = i * horizon + k;
+        for (size_t k = 0; k <= horizon; ++k) {
+            const size_t ik = i * (horizon + 1) + k;
             const double w =
-                k == horizon - 1 ? 10.0 : 1.0;  // heavier terminal cost
+                k == horizon ? 10.0 : 1.0;  // heavier terminal cost
             Q[ik * 4 + 0] = 10.0 * w;
             Q[ik * 4 + 3] = 1.0 * w;
             M[(ik * n_c + 1) * n_x + 1] = 1.0;
-            const double u_bound = k < K ? u_max : inf;
+            const double u_bound = k < horizon ? u_max : inf;
             lb[ik * n_c + 0] = -u_bound;
             ub[ik * n_c + 0] = u_bound;
             lb[ik * n_c + 1] = -v_max;
@@ -73,10 +73,10 @@ int main() {
         }
         // dx_0 is fixed to 0, so the initial state enters through b_0:
         // dx_1 = A x0 + B du_0.
-        const double* A0 = &A[i * K * n_x * n_x];
+        const double* A0 = &A[i * horizon * n_x * n_x];
         const double* x0i = &x0[i * n_x];
-        b[i * K * n_x + 0] = A0[0] * x0i[0] + A0[1] * x0i[1];
-        b[i * K * n_x + 1] = A0[2] * x0i[0] + A0[3] * x0i[1];
+        b[i * horizon * n_x + 0] = A0[0] * x0i[0] + A0[1] * x0i[1];
+        b[i * horizon * n_x + 1] = A0[2] * x0i[0] + A0[3] * x0i[1];
     }
 
     diffsqp::AdmmProblem<double> prob{};
@@ -106,12 +106,14 @@ int main() {
 
     // dx, du, mu, ineq_mult and z are read on entry as the warm start (zeros
     // = cold start); rho_bar <= 0 means "start from params.rho0".
-    std::vector<double> dx(n_batch * horizon * n_x, 0.0),
-        du(n_batch * K * n_u, 0.0), mu(n_batch * horizon * n_x, 0.0),
-        ineq_mult(n_batch * horizon * n_c, 0.0),
-        z(n_batch * horizon * n_c, 0.0), rho(n_batch * horizon * n_c),
-        r_prim(n_batch), r_dual(n_batch), rho_bar(n_batch, 0.0);
-    std::vector<int8_t> active(n_batch * horizon * n_c);
+    std::vector<double> dx(n_batch * (horizon + 1) * n_x, 0.0),
+        du(n_batch * horizon * n_u, 0.0),
+        mu(n_batch * (horizon + 1) * n_x, 0.0),
+        ineq_mult(n_batch * (horizon + 1) * n_c, 0.0),
+        z(n_batch * (horizon + 1) * n_c, 0.0),
+        rho(n_batch * (horizon + 1) * n_c), r_prim(n_batch), r_dual(n_batch),
+        rho_bar(n_batch, 0.0);
+    std::vector<int8_t> active(n_batch * (horizon + 1) * n_c);
     std::vector<int32_t> iters(n_batch), status(n_batch);
 
     diffsqp::AdmmSolution<double> sol{};
@@ -143,12 +145,12 @@ int main() {
         n_solved +=
             status[i] == static_cast<int32_t>(diffsqp::QpStatus::kSolved);
         max_iters = std::max(max_iters, iters[i]);
-        for (size_t k = 0; k < K; ++k)
-            max_u = std::fmax(max_u, std::fabs(du[i * K + k]));
-        for (size_t k = 1; k < horizon; ++k)
-            max_v =
-                std::fmax(max_v, std::fabs(dx[(i * horizon + k) * n_x + 1]));
-        const double* end = &dx[(i * horizon + horizon - 1) * n_x];
+        for (size_t k = 0; k < horizon; ++k)
+            max_u = std::fmax(max_u, std::fabs(du[i * horizon + k]));
+        for (size_t k = 1; k <= horizon; ++k)
+            max_v = std::fmax(max_v,
+                              std::fabs(dx[(i * (horizon + 1) + k) * n_x + 1]));
+        const double* end = &dx[(i * (horizon + 1) + horizon) * n_x];
         if (i % 16 == 0 || i == n_batch - 1)
             std::printf("%6zu %9.4f %9.4f %9.4f %6d\n", i, x0[i * n_x], end[0],
                         end[1], iters[i]);

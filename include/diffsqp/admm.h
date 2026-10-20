@@ -44,9 +44,9 @@ struct AdmmProblem : QpProblem<T> {};
 // point.
 template <class T, bool is_batched = true>
 struct AdmmSolution : QpSolution<T, is_batched> {
-    T* z;  // [n_batch, horizon, n_c] slack, in the shifted space lb - n <= z <=
-           // ub - n
-    T* rho;      // [n_batch, horizon, n_c] per-row penalty (output)
+    T* z;  // [n_batch, horizon+1, n_c] slack, in the shifted space lb - n <= z
+           // <= ub - n
+    T* rho;      // [n_batch, horizon+1, n_c] per-row penalty (output)
     T* rho_bar;  // [n_batch] scalar penalty; <= 0 on entry means "use
                  // params.rho0"
 
@@ -54,7 +54,7 @@ struct AdmmSolution : QpSolution<T, is_batched> {
     DIFFSQP_HD AdmmSolution<T, false> AtBatchIdx(const QpProblem<T>& prob,
                                                  size_t i) const {
         static_assert(is_batched, "AtBatchIdx on a single-item solution");
-        const size_t n_rows = prob.horizon * prob.n_c;
+        const size_t n_rows = (prob.horizon + 1) * prob.n_c;
         AdmmSolution<T, false> s{};
         static_cast<QpSolution<T, false>&>(s) =
             QpSolution<T, is_batched>::AtBatchIdx(prob, i);
