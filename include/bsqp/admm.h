@@ -1,9 +1,9 @@
-#ifndef DIFFSQP_ADMM_H_
-#define DIFFSQP_ADMM_H_
-#include "diffsqp/qp.h"
-#include "diffsqp/riccati.h"
+#ifndef BSQP_ADMM_H_
+#define BSQP_ADMM_H_
+#include "bsqp/qp.h"
+#include "bsqp/riccati.h"
 
-namespace diffsqp {
+namespace bsqp {
 
 // Batched ADMM for the inequality-constrained LQR (solver_math.tex, Sec. 2).
 // Each iteration solves the LQR with the augmented matrices (Q_c, q_c, R_c,
@@ -51,7 +51,7 @@ struct AdmmSolution : QpSolution<T, is_batched> {
                  // params.rho0"
 
     // View of batch item i; the dimensions are taken from `prob`.
-    DIFFSQP_HD AdmmSolution<T, false> AtBatchIdx(const QpProblem<T>& prob,
+    BSQP_HD AdmmSolution<T, false> AtBatchIdx(const QpProblem<T>& prob,
                                                  size_t i) const {
         static_assert(is_batched, "AtBatchIdx on a single-item solution");
         const size_t n_rows = (prob.horizon + 1) * prob.n_c;
@@ -76,7 +76,7 @@ template <class T>
 void AdmmEqCpu(const AdmmParameters<T>&, const AdmmProblem<T>&,
                const AdmmSolution<T>&);
 
-#ifdef DIFFSQP_HAVE_CUDA
+#ifdef BSQP_HAVE_CUDA
 // Device pointers; `stream` is a cudaStream_t (0 = default stream).
 template <class T>
 void AdmmCuda(const AdmmParameters<T>&, const AdmmProblem<T>&,
@@ -86,6 +86,6 @@ void AdmmEqCuda(const AdmmParameters<T>&, const AdmmProblem<T>&,
                 const AdmmSolution<T>&, void* stream);
 #endif
 
-}  // namespace diffsqp
+}  // namespace bsqp
 
-#endif  // DIFFSQP_ADMM_H_
+#endif  // BSQP_ADMM_H_

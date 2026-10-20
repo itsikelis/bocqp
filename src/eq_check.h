@@ -2,10 +2,10 @@
 #define SRC_EQ_CHECK_H_
 #include <stdexcept>
 
-#include "diffsqp/qp.h"
-#include "diffsqp/riccati.h"
+#include "bsqp/qp.h"
+#include "bsqp/riccati.h"
 
-namespace diffsqp {
+namespace bsqp {
 
 // Host-side checks of the equality-constraint fields, run by the *Eq* entry
 // points before launching the equality-constrained recursion. `Problem` is
@@ -33,6 +33,6 @@ void CheckEq(const QpProblem<T>& prob, const QpSolution<T>& sol) {
         throw std::invalid_argument("equality-constrained solve needs nu");
 }
 
-}  // namespace diffsqp
+}  // namespace bsqp
 
 #endif  // SRC_EQ_CHECK_H_

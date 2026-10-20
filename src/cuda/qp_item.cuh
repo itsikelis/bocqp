@@ -4,9 +4,9 @@
 // (ADMM now, interior point later). Block-cooperative: all threads call with
 // identical arguments; every function ends with __syncthreads().
 #include "cuda/riccati_single.cuh"
-#include "diffsqp/qp.h"
+#include "bsqp/qp.h"
 
-namespace diffsqp {
+namespace bsqp {
 namespace cuda {
 
 // Augmented cost matrices (Q_c, q_c, R_c, r_c, S_c); same shapes as Q, q, R, r,
@@ -238,6 +238,6 @@ __device__ Stationarity<T> QpStationarity(const QpParameters<T>& params,
 }
 
 }  // namespace cuda
-}  // namespace diffsqp
+}  // namespace bsqp
 
 #endif  // SRC_CUDA_QP_ITEM_CUH_

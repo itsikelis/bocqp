@@ -1,11 +1,11 @@
 #include <algorithm>
 
+#include "bsqp/riccati.h"
 #include "cuda/launch.cuh"
 #include "cuda/riccati_single.cuh"
-#include "diffsqp/riccati.h"
 #include "eq_check.h"
 
-namespace diffsqp {
+namespace bsqp {
 namespace cuda {
 namespace {
 
@@ -55,15 +55,15 @@ void RiccatiEqCuda(const LqrParameters<T>& params, const LqrProblem<T>& prob,
     cuda::Run<T, true>(params, prob, sol, stream);
 }
 
-#define DIFFSQP_INST(T)                                                       \
+#define BSQP_INST(T)                                                          \
     template void RiccatiCuda<T>(const LqrParameters<T>&,                     \
                                  const LqrProblem<T>&, const LqrSolution<T>&, \
                                  void*);                                      \
     template void RiccatiEqCuda<T>(const LqrParameters<T>&,                   \
                                    const LqrProblem<T>&,                      \
                                    const LqrSolution<T>&, void*);
-DIFFSQP_INST(float)
-DIFFSQP_INST(double)
-#undef DIFFSQP_INST
+BSQP_INST(float)
+BSQP_INST(double)
+#undef BSQP_INST
 
-}  // namespace diffsqp
+}  // namespace bsqp

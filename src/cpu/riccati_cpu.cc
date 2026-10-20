@@ -1,10 +1,10 @@
 #include <vector>
 
+#include "bsqp/riccati.h"
 #include "cpu/riccati_single.h"
-#include "diffsqp/riccati.h"
 #include "eq_check.h"
 
-namespace diffsqp {
+namespace bsqp {
 namespace cpu {
 namespace {
 
@@ -47,13 +47,13 @@ void RiccatiEqCpu(const LqrParameters<T>& params, const LqrProblem<T>& prob,
     cpu::Run<T, true>(params, prob, sol);
 }
 
-#define DIFFSQP_INST(T)                                                        \
+#define BSQP_INST(T)                                                           \
     template void RiccatiCpu<T>(const LqrParameters<T>&, const LqrProblem<T>&, \
                                 const LqrSolution<T>&);                        \
     template void RiccatiEqCpu<T>(                                             \
         const LqrParameters<T>&, const LqrProblem<T>&, const LqrSolution<T>&);
-DIFFSQP_INST(float)
-DIFFSQP_INST(double)
-#undef DIFFSQP_INST
+BSQP_INST(float)
+BSQP_INST(double)
+#undef BSQP_INST
 
-}  // namespace diffsqp
+}  // namespace bsqp

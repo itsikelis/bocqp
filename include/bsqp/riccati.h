@@ -1,17 +1,17 @@
-#ifndef DIFFSQP_RICCATI_H_
-#define DIFFSQP_RICCATI_H_
+#ifndef BSQP_RICCATI_H_
+#define BSQP_RICCATI_H_
 
 #include <cstddef>
 
 // Marks functions callable from both host and device code; empty when the
 // header is compiled without nvcc.
 #ifdef __CUDACC__
-#define DIFFSQP_HD __host__ __device__
+#define BSQP_HD __host__ __device__
 #else
-#define DIFFSQP_HD
+#define BSQP_HD
 #endif
 
-namespace diffsqp {
+namespace bsqp {
 
 // All arrays are contiguous, batch-major, row-major.
 // horizon is the number of control stages k = 0..horizon-1; the states live on
@@ -57,7 +57,7 @@ struct LqrProblem {
     const T* d = nullptr;  // [n_batch, horizon, n_h]
 
     // View of batch item i.
-    DIFFSQP_HD LqrProblem<T, false> AtBatchIdx(size_t i) const {
+    BSQP_HD LqrProblem<T, false> AtBatchIdx(size_t i) const {
         static_assert(is_batched, "AtBatchIdx on a single-item problem");
         const size_t H = horizon, nx = n_x, nu = n_u, nh = n_h;
         LqrProblem<T, false> s{};
@@ -96,7 +96,7 @@ struct LqrSolution {
     T* nu = nullptr;   // [n_batch, horizon, n_h]
 
     // View of batch item i; the dimensions are taken from `prob`.
-    DIFFSQP_HD LqrSolution<T, false> AtBatchIdx(const LqrProblem<T>& prob,
+    BSQP_HD LqrSolution<T, false> AtBatchIdx(const LqrProblem<T>& prob,
                                                 size_t i) const {
         static_assert(is_batched, "AtBatchIdx on a single-item solution");
         const size_t H = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
@@ -138,7 +138,7 @@ template <class T>
 void RiccatiEqCpu(const LqrParameters<T>&, const LqrProblem<T>&,
                   const LqrSolution<T>&);
 
-#ifdef DIFFSQP_HAVE_CUDA
+#ifdef BSQP_HAVE_CUDA
 // Device pointers; `stream` is a cudaStream_t (0 = default stream).
 template <class T>
 void RiccatiCuda(const LqrParameters<T>&, const LqrProblem<T>&,
@@ -148,6 +148,6 @@ void RiccatiEqCuda(const LqrParameters<T>&, const LqrProblem<T>&,
                    const LqrSolution<T>&, void* stream);
 #endif
 
-}  // namespace diffsqp
+}  // namespace bsqp
 
-#endif  // DIFFSQP_RICCATI_H_
+#endif  // BSQP_RICCATI_H_

@@ -3,11 +3,11 @@
 #include <limits>
 #include <vector>
 
+#include "bsqp/admm.h"
 #include "cpu/qp_item.h"
-#include "diffsqp/admm.h"
 #include "eq_check.h"
 
-namespace diffsqp {
+namespace bsqp {
 namespace cpu {
 namespace {
 
@@ -287,13 +287,13 @@ void AdmmEqCpu(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
     cpu::Run<T, true>(params, prob, sol);
 }
 
-#define DIFFSQP_INST(T)                                                       \
+#define BSQP_INST(T)                                                          \
     template void AdmmCpu<T>(const AdmmParameters<T>&, const AdmmProblem<T>&, \
                              const AdmmSolution<T>&);                         \
     template void AdmmEqCpu<T>(const AdmmParameters<T>&,                      \
                                const AdmmProblem<T>&, const AdmmSolution<T>&);
-DIFFSQP_INST(float)
-DIFFSQP_INST(double)
-#undef DIFFSQP_INST
+BSQP_INST(float)
+BSQP_INST(double)
+#undef BSQP_INST
 
-}  // namespace diffsqp
+}  // namespace bsqp

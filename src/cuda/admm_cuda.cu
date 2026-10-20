@@ -1,11 +1,11 @@
 #include <algorithm>
 
+#include "bsqp/admm.h"
 #include "cuda/launch.cuh"
 #include "cuda/qp_item.cuh"
-#include "diffsqp/admm.h"
 #include "eq_check.h"
 
-namespace diffsqp {
+namespace bsqp {
 namespace cuda {
 namespace {
 
@@ -359,14 +359,14 @@ void AdmmEqCuda(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
     cuda::Run<T, true>(params, prob, sol, stream);
 }
 
-#define DIFFSQP_INST(T)                                                        \
+#define BSQP_INST(T)                                                           \
     template void AdmmCuda<T>(const AdmmParameters<T>&, const AdmmProblem<T>&, \
                               const AdmmSolution<T>&, void*);                  \
     template void AdmmEqCuda<T>(const AdmmParameters<T>&,                      \
                                 const AdmmProblem<T>&, const AdmmSolution<T>&, \
                                 void*);
-DIFFSQP_INST(float)
-DIFFSQP_INST(double)
-#undef DIFFSQP_INST
+BSQP_INST(float)
+BSQP_INST(double)
+#undef BSQP_INST
 
-}  // namespace diffsqp
+}  // namespace bsqp

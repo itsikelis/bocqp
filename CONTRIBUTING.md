@@ -3,12 +3,12 @@
 ## Building
 
 ```sh
-cmake -S . -B build -G Ninja      # -DDIFFSQP_ENABLE_CUDA=OFF for a CPU-only build
+cmake -S . -B build -G Ninja      # -DBSQP_ENABLE_CUDA=OFF for a CPU-only build
 cmake --build build
 ```
 
-This builds the `diffsqp_cpu` and `diffsqp_cuda` static libraries and the
-examples (`-DDIFFSQP_BUILD_EXAMPLES=OFF` to skip them).
+This builds the `bsqp_cpu` and `bsqp_cuda` static libraries and the
+examples (`-DBSQP_BUILD_EXAMPLES=OFF` to skip them).
 
 ### In Docker
 
@@ -23,7 +23,7 @@ scripts/docker.sh bash                       # shell in the container
 ```
 
 Rebuild the image after changing the Dockerfile with
-`docker build -t diffsqp-dev docker`.
+`docker build -t bsqp-dev docker`.
 
 ## Code style
 

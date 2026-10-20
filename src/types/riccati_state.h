@@ -4,9 +4,9 @@
 // thread) and CUDA (one per block) backends.
 #include <cstddef>
 
-#include "diffsqp/riccati.h"
+#include "bsqp/riccati.h"
 
-namespace diffsqp {
+namespace bsqp {
 
 // Views into one slice of Bytes() bytes, plus the optional per-stage factors.
 // The slice holds, in T's,
@@ -28,12 +28,12 @@ struct RiccatiState {
 
     // Size of one slice. `own_piv`: reserve the n_ext pivots of the LU
     // (has_eq) in the slice, for when no `stage_piv` is passed.
-    DIFFSQP_HD static size_t Bytes(int n_x, int n_u, int n_ext, bool own_piv) {
+    BSQP_HD static size_t Bytes(int n_x, int n_u, int n_ext, bool own_piv) {
         return NumT(n_x, n_u, n_ext) * sizeof(T) +
                (own_piv ? static_cast<size_t>(n_ext) * sizeof(int) : 0);
     }
 
-    DIFFSQP_HD RiccatiState(void* slice, int n_x, int n_u, int n_ext,
+    BSQP_HD RiccatiState(void* slice, int n_x, int n_u, int n_ext,
                             T* stage_fac = nullptr, int* stage_piv = nullptr)
         : fac(stage_fac), piv(stage_piv) {
         PA = static_cast<T*>(slice);
@@ -46,13 +46,13 @@ struct RiccatiState {
     }
 
     // Number of T's of the slice; must match the offsets above.
-    DIFFSQP_HD static size_t NumT(int n_x, int n_u, int n_ext) {
+    BSQP_HD static size_t NumT(int n_x, int n_u, int n_ext) {
         return static_cast<size_t>(n_x) * n_x + static_cast<size_t>(n_x) * n_u +
                n_x + static_cast<size_t>(n_ext) * n_ext +
                2 * static_cast<size_t>(n_ext) * (n_x + 1);
     }
 };
 
-}  // namespace diffsqp
+}  // namespace bsqp
 
 #endif  // SRC_TYPES_RICCATI_STATE_H_

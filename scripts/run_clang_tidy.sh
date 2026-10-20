@@ -24,7 +24,7 @@ if [[ ${#cu_files[@]} -gt 0 ]]; then
   # than clang knows about.
   cuda_path="${CUDA_PATH:-$(dirname "$(dirname "$(command -v nvcc)")")}"
   cuda_args=(-x cuda --cuda-host-only --cuda-path="${cuda_path}"
-             -Wno-unknown-cuda-version -std=c++17 -DDIFFSQP_HAVE_CUDA
+             -Wno-unknown-cuda-version -std=c++17 -DBSQP_HAVE_CUDA
              -I"${root}/include" -I"${root}/src")
   for f in "${cu_files[@]}"; do
     "${tidy}" --quiet "${f}" -- "${cuda_args[@]}" || status=1

@@ -2,7 +2,7 @@
 // device and solved with RiccatiCuda.
 //
 // Build (one command) and run from the repository root:
-//   nvcc -std=c++17 -O2 -arch=native -DDIFFSQP_HAVE_CUDA -Iinclude -Isrc
+//   nvcc -std=c++17 -O2 -arch=native -DBSQP_HAVE_CUDA -Iinclude -Isrc
 //       examples/di_lqr_cuda.cu src/cuda/riccati_cuda.cu
 //       -o build/di_lqr_cuda
 //   ./build/di_lqr_cuda
@@ -14,7 +14,7 @@
 
 #include <cuda_runtime.h>
 
-#include "diffsqp/riccati.h"
+#include "bsqp/riccati.h"
 
 #define CUDA_CHECK(call)                                                    \
     do {                                                                    \
@@ -95,7 +95,7 @@ int main() {
     const DeviceArray<double> d_A(A), d_B(B), d_b(b), d_Q(Q), d_q(q), d_R(R),
         d_r(r), d_S(S);
 
-    diffsqp::LqrProblem<double> prob{};
+    bsqp::LqrProblem<double> prob{};
     prob.n_batch = n_batch;
     prob.horizon = horizon;
     prob.n_x = n_x;
@@ -111,7 +111,7 @@ int main() {
 
     // Default parameters: no regularization (R is positive definite). The
     // parameters are passed by value to the kernel, so they stay on the host.
-    const diffsqp::LqrParameters<double> params{};
+    const bsqp::LqrParameters<double> params{};
 
     // Solution buffers on the device; the recursion writes every output.
     const DeviceArray<double> d_dx(
@@ -123,7 +123,7 @@ int main() {
         d_p(std::vector<double>(n_batch * (horizon + 1) * n_x, 0.0)),
         d_mu(std::vector<double>(n_batch * (horizon + 1) * n_x, 0.0));
 
-    diffsqp::LqrSolution<double> sol{};
+    bsqp::LqrSolution<double> sol{};
     sol.dx = d_dx.ptr;
     sol.du = d_du.ptr;
     sol.Ku = d_Ku.ptr;
@@ -134,7 +134,7 @@ int main() {
 
     // One GPU thread block per batch item, on the default stream.
     const auto t0 = std::chrono::steady_clock::now();
-    diffsqp::RiccatiCuda(params, prob, sol, /*stream=*/nullptr);
+    bsqp::RiccatiCuda(params, prob, sol, /*stream=*/nullptr);
     CUDA_CHECK(cudaDeviceSynchronize());
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)

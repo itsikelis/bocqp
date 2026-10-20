@@ -18,7 +18,7 @@
 #include <limits>
 #include <vector>
 
-#include "diffsqp/admm.h"
+#include "bsqp/admm.h"
 
 int main() {
     // n_batch double integrators that differ only in their initial position,
@@ -79,7 +79,7 @@ int main() {
         b[i * horizon * n_x + 1] = A0[2] * x0i[0] + A0[3] * x0i[1];
     }
 
-    diffsqp::AdmmProblem<double> prob{};
+    bsqp::AdmmProblem<double> prob{};
     prob.n_batch = n_batch;
     prob.horizon = horizon;
     prob.n_x = n_x;
@@ -100,7 +100,7 @@ int main() {
     prob.ub = ub.data();
 
     // Default parameters with tighter tolerances.
-    diffsqp::AdmmParameters<double> params{};
+    bsqp::AdmmParameters<double> params{};
     params.eps_abs = 1e-6;
     params.eps_rel = 1e-6;
 
@@ -116,7 +116,7 @@ int main() {
     std::vector<int8_t> active(n_batch * (horizon + 1) * n_c);
     std::vector<int32_t> iters(n_batch), status(n_batch);
 
-    diffsqp::AdmmSolution<double> sol{};
+    bsqp::AdmmSolution<double> sol{};
     sol.dx = dx.data();
     sol.du = du.data();
     sol.mu = mu.data();
@@ -132,7 +132,7 @@ int main() {
 
     // The batch items are split over the OpenMP threads.
     const auto t0 = std::chrono::steady_clock::now();
-    diffsqp::AdmmCpu(params, prob, sol);
+    bsqp::AdmmCpu(params, prob, sol);
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();
@@ -142,8 +142,7 @@ int main() {
     std::printf("%6s %9s %9s %9s %6s\n", "item", "x0", "pos_end", "vel_end",
                 "iters");
     for (size_t i = 0; i < n_batch; ++i) {
-        n_solved +=
-            status[i] == static_cast<int32_t>(diffsqp::QpStatus::kSolved);
+        n_solved += status[i] == static_cast<int32_t>(bsqp::QpStatus::kSolved);
         max_iters = std::max(max_iters, iters[i]);
         for (size_t k = 0; k < horizon; ++k)
             max_u = std::fmax(max_u, std::fabs(du[i * horizon + k]));

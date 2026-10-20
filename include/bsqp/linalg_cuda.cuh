@@ -1,12 +1,12 @@
-#ifndef DIFFSQP_LINALG_CUDA_CUH_
-#define DIFFSQP_LINALG_CUDA_CUH_
+#ifndef BSQP_LINALG_CUDA_CUH_
+#define BSQP_LINALG_CUDA_CUH_
 // Block-cooperative small dense linear algebra. Every function must be called
 // by ALL threads of the block with identical arguments, and ends with
 // __syncthreads(), so results are visible to the whole block on return.
 // Matrices are row-major with an explicit leading dimension.
 #include <cuda_runtime.h>
 
-namespace diffsqp {
+namespace bsqp {
 namespace cuda_la {
 
 // C (m x n) = [C +] op(A) (m x k) * op(B) (k x n); C must not alias A or B.
@@ -154,6 +154,6 @@ __device__ T BlockMax(T v) {
 }
 
 }  // namespace cuda_la
-}  // namespace diffsqp
+}  // namespace bsqp
 
-#endif  // DIFFSQP_LINALG_CUDA_CUH_
+#endif  // BSQP_LINALG_CUDA_CUH_

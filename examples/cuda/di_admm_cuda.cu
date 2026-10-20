@@ -2,7 +2,7 @@
 // device and solved with AdmmCuda.
 //
 // Build (one command) and run from the repository root:
-//   nvcc -std=c++17 -O2 -arch=native -DDIFFSQP_HAVE_CUDA -Iinclude -Isrc
+//   nvcc -std=c++17 -O2 -arch=native -DBSQP_HAVE_CUDA -Iinclude -Isrc
 //       examples/di_admm_cuda.cu src/cuda/admm_cuda.cu
 //       -o build/di_admm_cuda
 //   ./build/di_admm_cuda
@@ -17,7 +17,7 @@
 
 #include <cuda_runtime.h>
 
-#include "diffsqp/admm.h"
+#include "bsqp/admm.h"
 
 #define CUDA_CHECK(call)                                                    \
     do {                                                                    \
@@ -114,7 +114,7 @@ int main() {
     const DeviceArray<double> d_A(A), d_B(B), d_b(b), d_Q(Q), d_q(q), d_R(R),
         d_r(r), d_S(S), d_M(M), d_N(N), d_n(n), d_lb(lb), d_ub(ub);
 
-    diffsqp::AdmmProblem<double> prob{};
+    bsqp::AdmmProblem<double> prob{};
     prob.n_batch = n_batch;
     prob.horizon = horizon;
     prob.n_x = n_x;
@@ -136,7 +136,7 @@ int main() {
 
     // Default parameters with tighter tolerances. The parameters are passed
     // by value to the kernel, so they stay on the host.
-    diffsqp::AdmmParameters<double> params{};
+    bsqp::AdmmParameters<double> params{};
     params.eps_abs = 1e-6;
     params.eps_rel = 1e-6;
 
@@ -158,7 +158,7 @@ int main() {
     const DeviceArray<int32_t> d_iters(std::vector<int32_t>(n_batch, 0)),
         d_status(std::vector<int32_t>(n_batch, 0));
 
-    diffsqp::AdmmSolution<double> sol{};
+    bsqp::AdmmSolution<double> sol{};
     sol.dx = d_dx.ptr;
     sol.du = d_du.ptr;
     sol.mu = d_mu.ptr;
@@ -174,7 +174,7 @@ int main() {
 
     // One GPU thread block per batch item, on the default stream.
     const auto t0 = std::chrono::steady_clock::now();
-    diffsqp::AdmmCuda(params, prob, sol, /*stream=*/nullptr);
+    bsqp::AdmmCuda(params, prob, sol, /*stream=*/nullptr);
     CUDA_CHECK(cudaDeviceSynchronize());
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
@@ -189,8 +189,7 @@ int main() {
     std::printf("%6s %9s %9s %9s %6s\n", "item", "x0", "pos_end", "vel_end",
                 "iters");
     for (size_t i = 0; i < n_batch; ++i) {
-        n_solved +=
-            status[i] == static_cast<int32_t>(diffsqp::QpStatus::kSolved);
+        n_solved += status[i] == static_cast<int32_t>(bsqp::QpStatus::kSolved);
         max_iters = std::max(max_iters, iters[i]);
         for (size_t k = 0; k < horizon; ++k)
             max_u = std::fmax(max_u, std::fabs(du[i * horizon + k]));

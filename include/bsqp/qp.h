@@ -1,15 +1,15 @@
-#ifndef DIFFSQP_QP_H_
-#define DIFFSQP_QP_H_
+#ifndef BSQP_QP_H_
+#define BSQP_QP_H_
 #include <cstddef>
 #include <cstdint>
 
-#include "diffsqp/riccati.h"
+#include "bsqp/riccati.h"
 
 // Method-agnostic pieces of the constrained QP subproblem (solver_math.tex,
 // Sec. 2), shared by every inequality method (ADMM now, interior point later).
 // Same layout rules as riccati.h.
 
-namespace diffsqp {
+namespace bsqp {
 
 enum class QpStatus : int32_t {
     kRunning = 0,
@@ -70,7 +70,7 @@ struct QpProblem {
     const T* ub;  // [n_batch, horizon+1, n_c]
 
     // View of batch item i.
-    DIFFSQP_HD QpProblem<T, false> AtBatchIdx(size_t i) const {
+    BSQP_HD QpProblem<T, false> AtBatchIdx(size_t i) const {
         static_assert(is_batched, "AtBatchIdx on a single-item problem");
         const size_t H = horizon, nx = n_x, nu = n_u, nh = n_h, nc = n_c;
         QpProblem<T, false> s{};
@@ -119,7 +119,7 @@ struct QpSolution {
     T* r_dual;        // [n_batch] last dual residual (inf-norm)
 
     // View of batch item i; the dimensions are taken from `prob`.
-    DIFFSQP_HD QpSolution<T, false> AtBatchIdx(const QpProblem<T>& prob,
+    BSQP_HD QpSolution<T, false> AtBatchIdx(const QpProblem<T>& prob,
                                                size_t i) const {
         static_assert(is_batched, "AtBatchIdx on a single-item solution");
         const size_t H = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
@@ -144,6 +144,6 @@ using QpProblemSingle = QpProblem<T, false>;
 template <class T>
 using QpSolutionSingle = QpSolution<T, false>;
 
-}  // namespace diffsqp
+}  // namespace bsqp
 
-#endif  // DIFFSQP_QP_H_
+#endif  // BSQP_QP_H_

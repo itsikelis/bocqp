@@ -8,7 +8,7 @@
 
 #include <cuda_runtime.h>
 
-namespace diffsqp {
+namespace bsqp {
 namespace cuda {
 
 inline void CudaCheck(cudaError_t e, const char* what) {
@@ -72,6 +72,6 @@ __device__ inline void* BlockScratch(unsigned char* gscratch,
 }
 
 }  // namespace cuda
-}  // namespace diffsqp
+}  // namespace bsqp
 
 #endif  // SRC_CUDA_LAUNCH_CUH_

@@ -10,11 +10,11 @@
 // has_eq = false : typical recursion, Cholesky on R'.
 // has_eq = true  : stage equality constraints C dx + D du + d = 0, LU on R_ext
 // = [R' D^T; D -eps I].
-#include "diffsqp/linalg_cuda.cuh"
-#include "diffsqp/riccati.h"
+#include "bsqp/linalg_cuda.cuh"
+#include "bsqp/riccati.h"
 #include "types/riccati_state.h"
 
-namespace diffsqp {
+namespace bsqp {
 namespace cuda {
 
 using cuda_la::Gemm;
@@ -278,6 +278,6 @@ __device__ void RiccatiForwardSingle(const LqrProblemSingle<T>& prob,
 }
 
 }  // namespace cuda
-}  // namespace diffsqp
+}  // namespace bsqp
 
 #endif  // SRC_CUDA_RICCATI_SINGLE_CUH_

@@ -7,9 +7,9 @@
 #include <limits>
 
 #include "cpu/riccati_single.h"
-#include "diffsqp/qp.h"
+#include "bsqp/qp.h"
 
-namespace diffsqp {
+namespace bsqp {
 namespace cpu {
 
 // Augmented cost matrices (Q_c, q_c, R_c, r_c, S_c); same shapes as Q, q, R, r,
@@ -216,6 +216,6 @@ Stationarity<T> QpStationarity(const QpParameters<T>& params,
 }
 
 }  // namespace cpu
-}  // namespace diffsqp
+}  // namespace bsqp
 
 #endif  // SRC_CPU_QP_ITEM_H_

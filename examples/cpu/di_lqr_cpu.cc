@@ -14,7 +14,7 @@
 #include <cstdio>
 #include <vector>
 
-#include "diffsqp/riccati.h"
+#include "bsqp/riccati.h"
 
 int main() {
     // n_batch double integrators that differ only in their initial position,
@@ -59,7 +59,7 @@ int main() {
         b[i * horizon * n_x + 1] = A0[2] * x0i[0] + A0[3] * x0i[1];
     }
 
-    diffsqp::LqrProblem<double> prob{};
+    bsqp::LqrProblem<double> prob{};
     prob.n_batch = n_batch;
     prob.horizon = horizon;
     prob.n_x = n_x;
@@ -74,7 +74,7 @@ int main() {
     prob.S = S.data();
 
     // Default parameters: no regularization (R is positive definite).
-    const diffsqp::LqrParameters<double> params{};
+    const bsqp::LqrParameters<double> params{};
 
     // The recursion writes every output; nothing is read on entry.
     std::vector<double> dx(n_batch * (horizon + 1) * n_x),
@@ -82,7 +82,7 @@ int main() {
         ku(n_batch * horizon * n_u), P(n_batch * (horizon + 1) * n_x * n_x),
         p(n_batch * (horizon + 1) * n_x), mu(n_batch * (horizon + 1) * n_x);
 
-    diffsqp::LqrSolution<double> sol{};
+    bsqp::LqrSolution<double> sol{};
     sol.dx = dx.data();
     sol.du = du.data();
     sol.Ku = Ku.data();
@@ -93,7 +93,7 @@ int main() {
 
     // The batch items are split over the OpenMP threads.
     const auto t0 = std::chrono::steady_clock::now();
-    diffsqp::RiccatiCpu(params, prob, sol);
+    bsqp::RiccatiCpu(params, prob, sol);
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();

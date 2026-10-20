@@ -13,10 +13,10 @@
 
 #include <Eigen/Dense>
 
-#include "diffsqp/riccati.h"
+#include "bsqp/riccati.h"
 #include "types/riccati_state.h"
 
-namespace diffsqp {
+namespace bsqp {
 namespace cpu {
 
 template <class T>
@@ -274,6 +274,6 @@ void RiccatiForwardSingle(const LqrProblemSingle<T>& prob,
 }
 
 }  // namespace cpu
-}  // namespace diffsqp
+}  // namespace bsqp
 
 #endif  // SRC_CPU_RICCATI_SINGLE_H_
