@@ -28,40 +28,30 @@ __global__ void RiccatiKernel(LqrParameters<T> params, LqrProblem<T> prob,
 
 template <class T, bool has_eq>
 void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-         const LqrSolution<T>& sol, void* stream) {
+         const LqrSolution<T>& sol, cudaStream_t stream) {
     const int n_h = has_eq ? prob.n_h : 0;
     const int n_ext = prob.n_u + n_h;
     const size_t bytes =
         RiccatiState<T>::Bytes(prob.n_x, prob.n_u, n_ext, has_eq);
     LaunchPerItem(RiccatiKernel<T, has_eq>, prob.n_batch, bytes,
-                  std::max(static_cast<int>(prob.n_x), n_ext),
-                  static_cast<cudaStream_t>(stream), "riccati kernel launch",
-                  params, prob, sol);
+                  std::max(static_cast<int>(prob.n_x), n_ext), stream,
+                  "riccati kernel launch", params, prob, sol);
 }
 
 }  // namespace
 }  // namespace cuda
 
 template <class T>
-void RiccatiCuda(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-                 const LqrSolution<T>& sol, void* stream) {
-    cuda::Run<T, false>(params, prob, sol, stream);
-}
-
-template <class T>
-void RiccatiEqCuda(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-                   const LqrSolution<T>& sol, void* stream) {
+void Riccati(const LqrParameters<T>& params, const LqrProblem<T>& prob,
+             const LqrSolution<T>& sol, cudaStream_t stream) {
+    if (prob.n_h == 0) return cuda::Run<T, false>(params, prob, sol, stream);
     CheckEq(prob, sol);
     cuda::Run<T, true>(params, prob, sol, stream);
 }
 
-#define BSQP_INST(T)                                                          \
-    template void RiccatiCuda<T>(const LqrParameters<T>&,                     \
-                                 const LqrProblem<T>&, const LqrSolution<T>&, \
-                                 void*);                                      \
-    template void RiccatiEqCuda<T>(const LqrParameters<T>&,                   \
-                                   const LqrProblem<T>&,                      \
-                                   const LqrSolution<T>&, void*);
+#define BSQP_INST(T)                                                        \
+    template void Riccati<T>(const LqrParameters<T>&, const LqrProblem<T>&, \
+                             const LqrSolution<T>&, cudaStream_t);
 BSQP_INST(float)
 BSQP_INST(double)
 #undef BSQP_INST

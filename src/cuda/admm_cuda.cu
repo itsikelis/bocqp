@@ -316,10 +316,9 @@ __global__ void AdmmKernel(AdmmParameters<T> params, AdmmProblem<T> prob,
 
 template <class T, bool has_eq>
 void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
-         const AdmmSolution<T>& sol, void* stream_ptr) {
+         const AdmmSolution<T>& sol, cudaStream_t stream) {
     const int n_h = has_eq ? prob.n_h : 0;
     if (prob.n_batch == 0) return;
-    const cudaStream_t stream = static_cast<cudaStream_t>(stream_ptr);
     const int n_ext = prob.n_u + n_h;
     const size_t ws_bytes = AdmmWorkspaceLayout<T>(prob, n_h, nullptr, nullptr);
     unsigned char* base = nullptr;
@@ -347,24 +346,16 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
 }  // namespace cuda
 
 template <class T>
-void AdmmCuda(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
-              const AdmmSolution<T>& sol, void* stream) {
-    cuda::Run<T, false>(params, prob, sol, stream);
-}
-
-template <class T>
-void AdmmEqCuda(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
-                const AdmmSolution<T>& sol, void* stream) {
+void Admm(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
+          const AdmmSolution<T>& sol, cudaStream_t stream) {
+    if (prob.n_h == 0) return cuda::Run<T, false>(params, prob, sol, stream);
     CheckEq(prob, sol);
     cuda::Run<T, true>(params, prob, sol, stream);
 }
 
-#define BSQP_INST(T)                                                           \
-    template void AdmmCuda<T>(const AdmmParameters<T>&, const AdmmProblem<T>&, \
-                              const AdmmSolution<T>&, void*);                  \
-    template void AdmmEqCuda<T>(const AdmmParameters<T>&,                      \
-                                const AdmmProblem<T>&, const AdmmSolution<T>&, \
-                                void*);
+#define BSQP_INST(T)                                                       \
+    template void Admm<T>(const AdmmParameters<T>&, const AdmmProblem<T>&, \
+                          const AdmmSolution<T>&, cudaStream_t);
 BSQP_INST(float)
 BSQP_INST(double)
 #undef BSQP_INST

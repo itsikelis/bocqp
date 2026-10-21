@@ -55,8 +55,8 @@ struct QpProblem {
     const T* R;  // [n_batch, horizon, n_u, n_u]
     const T* r;  // [n_batch, horizon, n_u]
     const T* S;  // [n_batch, horizon, n_u, n_x]
-    // Optional stage equalities C dx + D du + d = 0, only read by the *Eq*
-    // methods; n_h = 0 and nullptrs when absent.
+    // Optional stage equalities C dx + D du + d = 0, only read when n_h > 0;
+    // n_h = 0 and nullptrs when absent.
     size_t n_h = 0;        // 0, or 1 <= n_h <= n_u
     const T* C = nullptr;  // [n_batch, horizon, n_h, n_x]
     const T* D = nullptr;  // [n_batch, horizon, n_h, n_u]

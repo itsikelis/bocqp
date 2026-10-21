@@ -133,7 +133,7 @@ int main() {
 
     // The batch items are split over the OpenMP threads.
     const auto t0 = std::chrono::steady_clock::now();
-    bsqp::AdmmCpu(params, prob, sol);
+    bsqp::Admm(params, prob, sol);
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();

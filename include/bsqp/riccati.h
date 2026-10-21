@@ -3,6 +3,10 @@
 
 #include <cstddef>
 
+#ifdef BSQP_HAVE_CUDA
+#include <cuda_runtime_api.h>
+#endif
+
 // Marks functions callable from both host and device code; empty when the
 // header is compiled without nvcc.
 #ifdef __CUDACC__
@@ -48,9 +52,8 @@ struct LqrProblem {
     const T* R;  // [n_batch, horizon, n_u, n_u]
     const T* r;  // [n_batch, horizon, n_u]
     const T* S;  // [n_batch, horizon, n_u, n_x]
-    // Optional stage equalities C dx + D du + d = 0, only read by the
-    // equality-constrained recursion (Riccati*Eq*, Admm*Eq*); n_h = 0 and
-    // nullptrs when absent.
+    // Optional stage equalities C dx + D du + d = 0, only read when n_h > 0
+    // (equality-constrained recursion); n_h = 0 and nullptrs when absent.
     size_t n_h = 0;        // 0, or 1 <= n_h <= n_u
     const T* C = nullptr;  // [n_batch, horizon, n_h, n_x]
     const T* D = nullptr;  // [n_batch, horizon, n_h, n_u]
@@ -90,7 +93,8 @@ struct LqrSolution {
     T* P;   // [n_batch, horizon+1, n_x,n_x]
     T* p;   // [n_batch, horizon+1, n_x]
     T* mu;  // [n_batch, horizon+1, n_x]
-    // Only written by the equality-constrained recursion; nullptr otherwise.
+    // Only written when n_h > 0 (equality-constrained recursion); nullptr
+    // otherwise.
     T* Knu = nullptr;  // [n_batch, horizon, n_h, n_x]
     T* knu = nullptr;  // [n_batch, horizon, n_h]
     T* nu = nullptr;   // [n_batch, horizon, n_h]
@@ -121,31 +125,28 @@ using LqrProblemSingle = LqrProblem<T, false>;
 template <class T>
 using LqrSolutionSingle = LqrSolution<T, false>;
 
-// Batched Riccati recursions (solver_math.tex, Sec. 3).
+// Batched Riccati recursion (solver_math.tex, Sec. 3). The recursion is picked
+// from prob.n_h:
 //
-//  Riccati*Cpu/Cuda   : typical Riccati recursion, Cholesky on R'; ignores the
-//                       equality fields of LqrProblem / LqrSolution.
-//  RiccatiEq*Cpu/Cuda : recursion with stage equality constraints; solves the
-//                       extended KKT system [R' D^T; D -eps I] with LU at every
-//                       stage. Needs 1 <= n_h <= n_u and non-null C, D, d,
-//                       Knu, knu, nu (throws std::invalid_argument otherwise).
+//  n_h == 0 : typical Riccati recursion, Cholesky on R'; the equality fields of
+//             LqrProblem / LqrSolution are ignored.
+//  n_h > 0  : recursion with stage equality constraints; solves the extended
+//             KKT system [R' D^T; D -eps I] with LU at every stage. Needs
+//             n_h <= n_u and non-null C, D, d, Knu, knu, nu (throws
+//             std::invalid_argument otherwise).
 
 // Host pointers.
 template <class T>
-void RiccatiCpu(const LqrParameters<T>&, const LqrProblem<T>&,
-                const LqrSolution<T>&);
-template <class T>
-void RiccatiEqCpu(const LqrParameters<T>&, const LqrProblem<T>&,
-                  const LqrSolution<T>&);
+void Riccati(const LqrParameters<T>&, const LqrProblem<T>&,
+             const LqrSolution<T>&);
 
 #ifdef BSQP_HAVE_CUDA
-// Device pointers; `stream` is a cudaStream_t (0 = default stream).
+// Device pointers, asynchronous on `stream` (nullptr = default stream). There
+// is no default argument, so a call without a stream never reaches this
+// overload by accident.
 template <class T>
-void RiccatiCuda(const LqrParameters<T>&, const LqrProblem<T>&,
-                 const LqrSolution<T>&, void* stream);
-template <class T>
-void RiccatiEqCuda(const LqrParameters<T>&, const LqrProblem<T>&,
-                   const LqrSolution<T>&, void* stream);
+void Riccati(const LqrParameters<T>&, const LqrProblem<T>&,
+             const LqrSolution<T>&, cudaStream_t stream);
 #endif
 
 }  // namespace bsqp

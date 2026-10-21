@@ -1,6 +1,7 @@
-// admm_cpu, admm_eq_cpu, admm_cuda, admm_eq_cuda(params, problem, solution[,
-// stream]): AdmmParameters, AdmmProblem and AdmmSolution dataclasses; the
-// solution is the warm start and is written in place.
+// admm_cpu, admm_cuda(params, problem, solution[, stream]): AdmmParameters,
+// AdmmProblem and AdmmSolution dataclasses; the solution is the warm start and
+// is written in place. The inner LQR uses the equality-constrained recursion
+// when problem.C is set.
 // Python.h has to precede the standard headers.
 // clang-format off
 #include <nanobind/nanobind.h>
@@ -87,9 +88,10 @@ void FillAdmmSolution(nb::handle obj, const Dims& d, bool has_eq,
     s.rho_bar = Output<T, Device>(obj, "rho_bar", {batch});
 }
 
-template <class T, class Device, bool has_eq>
+template <class T, class Device>
 void Run(nb::handle params_obj, nb::handle prob_obj, nb::handle sol_obj,
          uintptr_t stream) {
+    const bool has_eq = HasEq(prob_obj);
     const Dims d = DimsOf(prob_obj, has_eq, /*has_ineq=*/true);
     const AdmmParameters<T> params = ReadAdmmParameters<T>(params_obj);
     AdmmProblem<T> prob{};
@@ -100,66 +102,43 @@ void Run(nb::handle params_obj, nb::handle prob_obj, nb::handle sol_obj,
     nb::gil_scoped_release release;
     if constexpr (kIsCuda<Device>) {
 #ifdef BSQP_HAVE_CUDA
-        void* st = reinterpret_cast<void*>(stream);
-        if constexpr (has_eq)
-            AdmmEqCuda<T>(params, prob, sol, st);
-        else
-            AdmmCuda<T>(params, prob, sol, st);
+        Admm<T>(params, prob, sol, reinterpret_cast<cudaStream_t>(stream));
 #else
         (void)stream;
         ThrowNoCuda();
 #endif
     } else {
         (void)stream;
-        if constexpr (has_eq)
-            AdmmEqCpu<T>(params, prob, sol);
-        else
-            AdmmCpu<T>(params, prob, sol);
+        Admm<T>(params, prob, sol);
     }
 }
 
 // Picks the float / double instantiation from the problem dtype.
-template <class Device, bool has_eq>
+template <class Device>
 void Dispatch(nb::handle params, nb::handle prob, nb::handle sol,
               uintptr_t stream) {
     if (IsFloat32(prob))
-        Run<float, Device, has_eq>(params, prob, sol, stream);
+        Run<float, Device>(params, prob, sol, stream);
     else
-        Run<double, Device, has_eq>(params, prob, sol, stream);
+        Run<double, Device>(params, prob, sol, stream);
 }
 
 void AdmmCpuPy(nb::handle params, nb::handle prob, nb::handle sol) {
-    Dispatch<Cpu, false>(params, prob, sol, 0);
-}
-void AdmmEqCpuPy(nb::handle params, nb::handle prob, nb::handle sol) {
-    Dispatch<Cpu, true>(params, prob, sol, 0);
+    Dispatch<Cpu>(params, prob, sol, 0);
 }
 void AdmmCudaPy(nb::handle params, nb::handle prob, nb::handle sol,
                 uintptr_t stream) {
-    Dispatch<Cuda, false>(params, prob, sol, stream);
-}
-void AdmmEqCudaPy(nb::handle params, nb::handle prob, nb::handle sol,
-                  uintptr_t stream) {
-    Dispatch<Cuda, true>(params, prob, sol, stream);
+    Dispatch<Cuda>(params, prob, sol, stream);
 }
 
 }  // namespace
 
 void BindAdmm(nb::module_& m) {
     m.def("admm_cpu", &AdmmCpuPy, nb::arg("params"), nb::arg("problem"),
-          nb::arg("solution"), "ADMM on host tensors (bsqp::AdmmCpu).");
-    m.def("admm_eq_cpu", &AdmmEqCpuPy, nb::arg("params"), nb::arg("problem"),
-          nb::arg("solution"),
-          "ADMM with the equality-constrained inner recursion on host "
-          "tensors (bsqp::AdmmEqCpu).");
+          nb::arg("solution"), "ADMM on host tensors (bsqp::Admm).");
     m.def("admm_cuda", &AdmmCudaPy, nb::arg("params"), nb::arg("problem"),
           nb::arg("solution"), nb::arg("stream") = 0,
-          "ADMM on device tensors, on the given cudaStream_t "
-          "(bsqp::AdmmCuda).");
-    m.def("admm_eq_cuda", &AdmmEqCudaPy, nb::arg("params"), nb::arg("problem"),
-          nb::arg("solution"), nb::arg("stream") = 0,
-          "ADMM with the equality-constrained inner recursion on device "
-          "tensors, on the given cudaStream_t (bsqp::AdmmEqCuda).");
+          "ADMM on device tensors, on the given cudaStream_t (bsqp::Admm).");
 }
 
 }  // namespace bindings

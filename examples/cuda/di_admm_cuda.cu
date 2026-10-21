@@ -1,5 +1,5 @@
 // GPU version of examples/di_admm_cpu.cc: the same batch, copied to the
-// device and solved with AdmmCuda.
+// device and solved with Admm.
 //
 // Build (one command) and run from the repository root:
 //   nvcc -std=c++17 -O2 -arch=native -DBSQP_HAVE_CUDA -Iinclude -Isrc
@@ -174,7 +174,7 @@ int main() {
 
     // One GPU thread block per batch item, on the default stream.
     const auto t0 = std::chrono::steady_clock::now();
-    bsqp::AdmmCuda(params, prob, sol, /*stream=*/nullptr);
+    bsqp::Admm(params, prob, sol, /*stream=*/nullptr);
     CUDA_CHECK(cudaDeviceSynchronize());
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)

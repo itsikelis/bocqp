@@ -44,7 +44,8 @@ CMake: `-DBSQP_BUILD_PYTHON=ON -DPython_EXECUTABLE=.venv/bin/python`).
 The dataclasses in `python/bsqp/types.py` mirror the C++ structs field by
 field; `bsqp.riccati` / `bsqp.admm` run on the CPU or the GPU depending on the
 tensor device, in float32 or float64 depending on the tensor dtype, and pick
-the `*Eq*` recursion when `C`, `D`, `d` are given.
+the equality-constrained recursion when `C`, `D`, `d` are given (as
+`bsqp::Riccati` / `bsqp::Admm` do in C++ when `n_h > 0`).
 
 ## Code style
 

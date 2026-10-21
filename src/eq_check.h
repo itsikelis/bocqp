@@ -7,9 +7,9 @@
 
 namespace bsqp {
 
-// Host-side checks of the equality-constraint fields, run by the *Eq* entry
-// points before launching the equality-constrained recursion. `Problem` is
-// LqrProblem or QpProblem.
+// Host-side checks of the equality-constraint fields, run by the entry points
+// when n_h > 0, before launching the equality-constrained recursion. `Problem`
+// is LqrProblem or QpProblem.
 template <class Problem>
 void CheckEqProblem(const Problem& prob) {
     if (prob.n_h < 1 || prob.n_h > prob.n_u)

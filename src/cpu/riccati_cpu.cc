@@ -32,26 +32,19 @@ void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
 }  // namespace
 }  // namespace cpu
 
-// Typical Riccati recursion (no constraints), Cholesky on R'.
+// n_h == 0: typical recursion, Cholesky on R'. n_h > 0: equality-constrained
+// recursion, LU on [R' D^T; D -eps I].
 template <class T>
-void RiccatiCpu(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-                const LqrSolution<T>& sol) {
-    cpu::Run<T, false>(params, prob, sol);
-}
-
-// Equality-constrained recursion: LU on [R' D^T; D -eps I].
-template <class T>
-void RiccatiEqCpu(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-                  const LqrSolution<T>& sol) {
+void Riccati(const LqrParameters<T>& params, const LqrProblem<T>& prob,
+             const LqrSolution<T>& sol) {
+    if (prob.n_h == 0) return cpu::Run<T, false>(params, prob, sol);
     CheckEq(prob, sol);
     cpu::Run<T, true>(params, prob, sol);
 }
 
-#define BSQP_INST(T)                                                           \
-    template void RiccatiCpu<T>(const LqrParameters<T>&, const LqrProblem<T>&, \
-                                const LqrSolution<T>&);                        \
-    template void RiccatiEqCpu<T>(                                             \
-        const LqrParameters<T>&, const LqrProblem<T>&, const LqrSolution<T>&);
+#define BSQP_INST(T)                                                        \
+    template void Riccati<T>(const LqrParameters<T>&, const LqrProblem<T>&, \
+                             const LqrSolution<T>&);
 BSQP_INST(float)
 BSQP_INST(double)
 #undef BSQP_INST

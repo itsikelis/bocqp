@@ -109,6 +109,12 @@ inline bool IsFloat32(nb::handle problem) {
     throw nb::type_error("problem tensors must be float32 or float64");
 }
 
+// True when the problem has stage equalities (Python passes C, D, d together
+// or not at all).
+inline bool HasEq(nb::handle problem) {
+    return !nb::getattr(problem, "C").is_none();
+}
+
 // Dimensions of a problem, read from the shapes of Q, R and, when present, C
 // and M.
 struct Dims {

@@ -22,7 +22,7 @@ def riccati(
     params: LqrParameters | None = None,
     solution: LqrSolution | None = None,
 ) -> LqrSolution:
-    """Batched Riccati recursion (bsqp::Riccati{,Eq}{Cpu,Cuda}).
+    """Batched Riccati recursion (bsqp::Riccati).
 
     Without C, D, d this is the typical recursion (Cholesky on R'); with them
     it solves the extended KKT system [R' D^T; D -eps I] (LU) at every stage.
@@ -51,7 +51,7 @@ def admm(
     params: AdmmParameters | None = None,
     solution: AdmmSolution | None = None,
 ) -> AdmmSolution:
-    """Batched ADMM for the inequality-constrained LQR (bsqp::Admm{,Eq}{Cpu,Cuda}).
+    """Batched ADMM for the inequality-constrained LQR (bsqp::Admm).
 
     With C, D, d the inner LQR uses the equality-constrained recursion.
 
@@ -128,8 +128,7 @@ def _check_solution(problem: LqrProblem, solution) -> None:
 
 def _run(solver: str, params, problem: LqrProblem, solution) -> None:
     device = problem.device
-    name = f"{solver}{'_eq' if problem.has_eq else ''}_{device.type}"
-    kernel = getattr(_bsqp, name)
+    kernel = getattr(_bsqp, f"{solver}_{device.type}")
     if device.type == "cpu":
         kernel(params, problem, solution)
         return

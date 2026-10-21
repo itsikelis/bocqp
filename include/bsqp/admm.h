@@ -7,9 +7,9 @@ namespace bsqp {
 
 // Batched ADMM for the inequality-constrained LQR (solver_math.tex, Sec. 2).
 // Each iteration solves the LQR with the augmented matrices (Q_c, q_c, R_c,
-// r_c, S_c) using the Riccati recursion; the *Eq* variants use the
-// equality-constrained recursion for C, D, d (same requirements as
-// RiccatiEq*).
+// r_c, S_c) using the Riccati recursion; with n_h > 0 it is the
+// equality-constrained recursion for C, D, d (same requirements as Riccati,
+// except that the solution only needs nu).
 
 enum class RhoStrategy : int { kFixed = 0, kResidualBalancing = 1, kOsqp = 2 };
 
@@ -70,20 +70,15 @@ using AdmmSolutionSingle = AdmmSolution<T, false>;
 
 // Host pointers.
 template <class T>
-void AdmmCpu(const AdmmParameters<T>&, const AdmmProblem<T>&,
-             const AdmmSolution<T>&);
-template <class T>
-void AdmmEqCpu(const AdmmParameters<T>&, const AdmmProblem<T>&,
-               const AdmmSolution<T>&);
+void Admm(const AdmmParameters<T>&, const AdmmProblem<T>&,
+          const AdmmSolution<T>&);
 
 #ifdef BSQP_HAVE_CUDA
-// Device pointers; `stream` is a cudaStream_t (0 = default stream).
+// Device pointers, asynchronous on `stream` (nullptr = default stream); no
+// default argument, as for Riccati.
 template <class T>
-void AdmmCuda(const AdmmParameters<T>&, const AdmmProblem<T>&,
-              const AdmmSolution<T>&, void* stream);
-template <class T>
-void AdmmEqCuda(const AdmmParameters<T>&, const AdmmProblem<T>&,
-                const AdmmSolution<T>&, void* stream);
+void Admm(const AdmmParameters<T>&, const AdmmProblem<T>&,
+          const AdmmSolution<T>&, cudaStream_t stream);
 #endif
 
 }  // namespace bsqp

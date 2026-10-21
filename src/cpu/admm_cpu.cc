@@ -279,23 +279,16 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
 }  // namespace cpu
 
 template <class T>
-void AdmmCpu(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
-             const AdmmSolution<T>& sol) {
-    cpu::Run<T, false>(params, prob, sol);
-}
-
-template <class T>
-void AdmmEqCpu(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
-               const AdmmSolution<T>& sol) {
+void Admm(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
+          const AdmmSolution<T>& sol) {
+    if (prob.n_h == 0) return cpu::Run<T, false>(params, prob, sol);
     CheckEq(prob, sol);
     cpu::Run<T, true>(params, prob, sol);
 }
 
-#define BSQP_INST(T)                                                          \
-    template void AdmmCpu<T>(const AdmmParameters<T>&, const AdmmProblem<T>&, \
-                             const AdmmSolution<T>&);                         \
-    template void AdmmEqCpu<T>(const AdmmParameters<T>&,                      \
-                               const AdmmProblem<T>&, const AdmmSolution<T>&);
+#define BSQP_INST(T)                                                       \
+    template void Admm<T>(const AdmmParameters<T>&, const AdmmProblem<T>&, \
+                          const AdmmSolution<T>&);
 BSQP_INST(float)
 BSQP_INST(double)
 #undef BSQP_INST

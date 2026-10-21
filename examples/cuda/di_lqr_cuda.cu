@@ -1,5 +1,5 @@
 // GPU version of examples/di_lqr_cpu.cc: the same batch, copied to the
-// device and solved with RiccatiCuda.
+// device and solved with Riccati.
 //
 // Build (one command) and run from the repository root:
 //   nvcc -std=c++17 -O2 -arch=native -DBSQP_HAVE_CUDA -Iinclude -Isrc
@@ -134,7 +134,7 @@ int main() {
 
     // One GPU thread block per batch item, on the default stream.
     const auto t0 = std::chrono::steady_clock::now();
-    bsqp::RiccatiCuda(params, prob, sol, /*stream=*/nullptr);
+    bsqp::Riccati(params, prob, sol, /*stream=*/nullptr);
     CUDA_CHECK(cudaDeviceSynchronize());
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
