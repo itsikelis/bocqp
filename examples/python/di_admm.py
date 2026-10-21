@@ -1,0 +1,95 @@
+"""Python version of examples/cpu/di_admm_cpu.cc.
+
+Batch of double integrators with input and velocity limits, solved by ADMM on
+the CPU or the GPU (picked from the tensor device).
+
+  state x = [position, velocity], control u = acceleration
+  min  sum_k x_k^T Q x_k + u_k^T R u_k
+  s.t. x_{k+1} = A x_k + B u_k,  |u_k| <= u_max,  |v_k| <= v_max
+
+Run from the repository root:
+  uv run examples/python/di_admm.py [--device cuda] [--dtype float32]
+"""
+
+import argparse
+import sys
+import time
+
+import torch
+from di_lqr import double_integrator
+
+import bsqp
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument(
+        "--dtype", default="float64", choices=["float32", "float64"]
+    )
+    args = parser.parse_args()
+    dtype = getattr(torch, args.dtype)
+    device = torch.device(args.device)
+
+    n_batch, horizon, n_x, n_u, n_c = 64, 59, 2, 1, 2
+    u_max, v_max = 1.0, 0.5
+    data, x0 = double_integrator(n_batch, horizon, 0.1, dtype, device)
+
+    # Inequalities lb <= M dx + N du + n <= ub, n_c = 2 rows per stage:
+    #   row 0: |u_k| <= u_max (N picks u; unbounded at the terminal stage,
+    #          which has no control)
+    #   row 1: |v_k| <= v_max (M picks the velocity)
+    def zeros(*shape):
+        return torch.zeros(shape, dtype=dtype, device=device)
+
+    M = zeros(n_batch, horizon + 1, n_c, n_x)
+    M[..., 1, 1] = 1.0
+    N = zeros(n_batch, horizon, n_c, n_u)
+    N[..., 0, 0] = 1.0
+    ub = zeros(n_batch, horizon + 1, n_c)
+    ub[..., 0] = u_max
+    ub[:, horizon, 0] = float("inf")
+    ub[..., 1] = v_max
+    problem = bsqp.AdmmProblem(
+        **data, M=M, N=N, n=zeros(n_batch, horizon + 1, n_c), lb=-ub, ub=ub
+    )
+
+    # Default parameters with tighter tolerances (looser in float32).
+    tol = 1e-6 if dtype == torch.float64 else 1e-4
+    params = bsqp.AdmmParameters(eps_abs=tol, eps_rel=tol)
+
+    bsqp.admm(problem, params)  # warm-up (CUDA context, kernel attributes)
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    t0 = time.perf_counter()
+    # Cold start; pass `solution=` to warm-start from a previous result.
+    sol = bsqp.admm(problem, params)
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    ms = 1e3 * (time.perf_counter() - t0)
+
+    dx, du = sol.dx.cpu().double(), sol.du.cpu().double()
+    iters, status = sol.iters.cpu(), sol.status.cpu()
+    n_solved = (status == bsqp.QpStatus.SOLVED).sum().item()
+
+    print(f"{'item':>6} {'x0':>9} {'pos_end':>9} {'vel_end':>9} {'iters':>6}")
+    for i in range(n_batch):
+        if i % 16 == 0 or i == n_batch - 1:
+            end = dx[i, horizon]
+            print(
+                f"{i:6d} {x0[i, 0]:9.4f} {end[0]:9.4f} {end[1]:9.4f} "
+                f"{iters[i]:6d}"
+            )
+    print(
+        f"solved {n_solved}/{n_batch} in {ms:.1f} ms, max iterations "
+        f"{iters.max()} ({args.dtype}, {device})"
+    )
+    print(
+        f"max |u| = {du.abs().max():.4f} (limit {u_max:.1f}), max |v| = "
+        f"{dx[:, 1:, 1].abs().max():.4f} (limit {v_max:.1f})"
+    )
+    return 0 if n_solved == n_batch else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

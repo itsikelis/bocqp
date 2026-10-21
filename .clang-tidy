@@ -4,7 +4,7 @@
 # and members: an uppercase letter followed by at most four alphanumerics.
 Checks: '-*,readability-identifier-naming'
 WarningsAsErrors: '*'
-HeaderFilterRegex: '.*/(include|src)/.*'
+HeaderFilterRegex: '.*/(include|src|bindings)/.*'
 ExcludeHeaderFilterRegex: '.*/(\.venv|site-packages|build)/.*'
 CheckOptions:
   - { key: readability-identifier-naming.NamespaceCase,              value: lower_case }

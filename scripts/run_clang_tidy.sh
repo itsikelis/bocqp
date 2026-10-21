@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
 # Runs clang-tidy (Google naming rules, see .clang-tidy) over the C++ and CUDA
-# sources using a compile database generated in build/tidy.
+# sources using a compile database generated in build/tidy. The Python
+# bindings are included when nanobind is importable (e.g. under `uv run`).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 build="${root}/build/tidy"
 tidy="${CLANG_TIDY:-clang-tidy}"
+python="${PYTHON:-python3}"
+
+py_args=(-DBSQP_BUILD_PYTHON=OFF)
+cc_pathspec=('*.cc' ':!bindings/*')
+if "${python}" -c "import nanobind" 2> /dev/null; then
+  py_args=(-DBSQP_BUILD_PYTHON=ON
+           -DPython_EXECUTABLE="$(command -v "${python}")")
+  cc_pathspec=('*.cc')
+fi
 
 cmake -S "${root}" -B "${build}" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  "$@" > /dev/null
+  "${py_args[@]}" "$@" > /dev/null
 
 cd "${root}"
-mapfile -t cc_files < <(git ls-files '*.cc')
+mapfile -t cc_files < <(git ls-files "${cc_pathspec[@]}")
 mapfile -t cu_files < <(git ls-files '*.cu')
 
 status=0

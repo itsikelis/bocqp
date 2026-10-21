@@ -1,0 +1,69 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "bsqp"
+version = "0.1.0"
+description = "Batched SQP optimal control (Riccati/LQR and ADMM kernels)"
+requires-python = ">=3.10"
+# torch is used by the Python wrapper only; the C++ extension speaks DLPack.
+# numpy (dev) only silences the warning torch prints when it is missing.
+dependencies = ["torch"]
+
+[dependency-groups]
+dev = ["numpy", "ruff", "cpplint", "clang-format==22.1.*", "clang-tidy==22.1.*", "nanobind>=2.0"]
+
+[tool.scikit-build]
+wheel.packages = ["python/bsqp"]
+build-dir = "build/{wheel_tag}"
+cmake.build-type = "Release"
+ninja.make-fallback = false
+
+[tool.scikit-build.cmake.define]
+BSQP_BUILD_PYTHON = "ON"
+BSQP_BUILD_EXAMPLES = "OFF"
+
+[tool.uv]
+# Rebuild the extension whenever native sources change.
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "CMakeLists.txt" },
+  { file = "bindings/**/*" },
+  { file = "src/**/*" },
+  { file = "include/**/*" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+
+[tool.ruff]
+# Google Python Style Guide: 80 columns, 4-space indentation.
+line-length = 80
+indent-width = 4
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "N", "D", "UP", "B", "SIM"]
+# Code lines are kept at 80 columns by `ruff format`; comments, docstrings and
+# string literals are not length-checked.
+ignore = ["E501"]
+# Math symbols from docs/solver_math.tex are allowed as names (A, B, Q, Ku, ...).
+pep8-naming.ignore-names = [
+  "A", "B", "C", "D", "H", "M", "N", "P", "Q", "R", "S", "Ku", "Knu",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+force-single-line = true
+known-first-party = ["bsqp"]
+
+[tool.ruff.lint.per-file-ignores]
+"examples/*" = ["D1"]

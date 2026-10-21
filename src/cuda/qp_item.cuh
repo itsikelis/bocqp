@@ -10,13 +10,21 @@ namespace bsqp {
 namespace cuda {
 
 // Augmented cost matrices (Q_c, q_c, R_c, r_c, S_c); same shapes as Q, q, R, r,
-// S. Holds batch-level pointers, or per-item ones after ForItem().
+// S. Holds batch-level pointers, after AtBatchIdx().
 template <class T>
 struct AugBuffers {
-    T *Qc, *qc, *Rc, *rc, *Sc;
-    __host__ __device__ AugBuffers ForItem(const QpProblem<T>& prob,
+    T *Qc;
+    T *qc;
+    T *Rc;
+    T *rc;
+    T *Sc;
+
+    __host__ __device__ AugBuffers AtBatchIdx(const QpProblem<T>& prob,
                                            size_t i) const {
-        const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
+        const size_t horizon = prob.horizon;
+        const size_t n_x = prob.n_x;
+        const size_t n_u = prob.n_u;
+
         return {Qc + i * (horizon + 1) * n_x * n_x,
                 qc + i * (horizon + 1) * n_x, Rc + i * horizon * n_u * n_u,
                 rc + i * horizon * n_u, Sc + i * horizon * n_u * n_x};

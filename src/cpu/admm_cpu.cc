@@ -184,12 +184,16 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
 #pragma omp for schedule(dynamic)
         for (size_t i = 0; i < nb; ++i) {
             const int n_rows = static_cast<int>((H + 1) * n_c);
+
             const QpProblemSingle<T> prob_i = prob.AtBatchIdx(i);
             const AdmmSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
             const LqrProblemSingle<T> aug_i = aug_prob.AtBatchIdx(i);
             const LqrSolutionSingle<T> lqr_i = lqr_sol.AtBatchIdx(aug_prob, i);
-            const AugBuffers<T> aug = aug_all.ForItem(prob, i);
-            T *z = sol_i.z, *rho = sol_i.rho, *xi = sol_i.ineq_mult;
+            const AugBuffers<T> aug = aug_all.AtBatchIdx(prob, i);
+
+            T* z = sol_i.z;
+            T* rho = sol_i.rho;
+            T* xi = sol_i.ineq_mult;
 
             std::copy(sol_i.dx, sol_i.dx + dx_prev.size(), dx_prev.begin());
             std::copy(sol_i.du, sol_i.du + du_prev.size(), du_prev.begin());

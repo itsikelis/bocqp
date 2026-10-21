@@ -77,10 +77,13 @@ int main() {
     const bsqp::LqrParameters<double> params{};
 
     // The recursion writes every output; nothing is read on entry.
-    std::vector<double> dx(n_batch * (horizon + 1) * n_x),
-        du(n_batch * horizon * n_u), Ku(n_batch * horizon * n_u * n_x),
-        ku(n_batch * horizon * n_u), P(n_batch * (horizon + 1) * n_x * n_x),
-        p(n_batch * (horizon + 1) * n_x), mu(n_batch * (horizon + 1) * n_x);
+    std::vector<double> dx(n_batch * (horizon + 1) * n_x);
+    std::vector<double> du(n_batch * horizon * n_u);
+    std::vector<double> Ku(n_batch * horizon * n_u * n_x);
+    std::vector<double> ku(n_batch * horizon * n_u);
+    std::vector<double> P(n_batch * (horizon + 1) * n_x * n_x);
+    std::vector<double> p(n_batch * (horizon + 1) * n_x);
+    std::vector<double> mu(n_batch * (horizon + 1) * n_x);
 
     bsqp::LqrSolution<double> sol{};
     sol.dx = dx.data();

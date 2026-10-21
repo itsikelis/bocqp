@@ -106,13 +106,14 @@ int main() {
 
     // dx, du, mu, ineq_mult and z are read on entry as the warm start (zeros
     // = cold start); rho_bar <= 0 means "start from params.rho0".
-    std::vector<double> dx(n_batch * (horizon + 1) * n_x, 0.0),
-        du(n_batch * horizon * n_u, 0.0),
-        mu(n_batch * (horizon + 1) * n_x, 0.0),
-        ineq_mult(n_batch * (horizon + 1) * n_c, 0.0),
-        z(n_batch * (horizon + 1) * n_c, 0.0),
-        rho(n_batch * (horizon + 1) * n_c), r_prim(n_batch), r_dual(n_batch),
-        rho_bar(n_batch, 0.0);
+    std::vector<double> dx(n_batch * (horizon + 1) * n_x, 0.0);
+    std::vector<double> du(n_batch * horizon * n_u, 0.0);
+    std::vector<double> mu(n_batch * (horizon + 1) * n_x, 0.0);
+    std::vector<double> ineq_mult(n_batch * (horizon + 1) * n_c, 0.0);
+    std::vector<double> z(n_batch * (horizon + 1) * n_c, 0.0);
+    std::vector<double> rho(n_batch * (horizon + 1) * n_c);
+    std::vector<double> r_prim(n_batch), r_dual(n_batch);
+    std::vector<double> rho_bar(n_batch, 0.0);
     std::vector<int8_t> active(n_batch * (horizon + 1) * n_c);
     std::vector<int32_t> iters(n_batch), status(n_batch);
 

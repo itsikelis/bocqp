@@ -6,18 +6,18 @@
 #include <cmath>
 #include <limits>
 
-#include "cpu/riccati_single.h"
 #include "bsqp/qp.h"
+#include "cpu/riccati_single.h"
 
 namespace bsqp {
 namespace cpu {
 
 // Augmented cost matrices (Q_c, q_c, R_c, r_c, S_c); same shapes as Q, q, R, r,
-// S. Holds batch-level pointers, or per-item ones after ForItem().
+// S. Holds batch-level pointers, after AtBatchIdx().
 template <class T>
 struct AugBuffers {
     T *Qc, *qc, *Rc, *rc, *Sc;
-    AugBuffers ForItem(const QpProblem<T>& prob, size_t i) const {
+    AugBuffers AtBatchIdx(const QpProblem<T>& prob, size_t i) const {
         const size_t horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
         return {Qc + i * (horizon + 1) * n_x * n_x,
                 qc + i * (horizon + 1) * n_x, Rc + i * horizon * n_u * n_u,

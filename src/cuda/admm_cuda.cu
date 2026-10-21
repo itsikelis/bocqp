@@ -221,7 +221,7 @@ __global__ void AdmmKernel(AdmmParameters<T> params, AdmmProblem<T> prob,
     const LqrProblemSingle<T> aug_i = aug_prob.AtBatchIdx(i);
     const LqrSolutionSingle<T> lqr_i =
         MakeLqrSolution(sol, ws.lqr).AtBatchIdx(aug_prob, i);
-    const AugBuffers<T> aug = ws.aug.ForItem(prob, i);
+    const AugBuffers<T> aug = ws.aug.AtBatchIdx(prob, i);
 
     T* z = sol_i.z;
     T* rho = sol_i.rho;
