@@ -1,9 +1,10 @@
 #include <algorithm>
 
 #include "bsqp/riccati.h"
+#include "common/checks.h"
+#include "common/riccati_state.h"
 #include "cuda/launch.cuh"
 #include "cuda/riccati_single.cuh"
-#include "eq_check.h"
 
 namespace bsqp {
 namespace cuda {

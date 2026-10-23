@@ -1,9 +1,13 @@
 #include <algorithm>
 
 #include "bsqp/admm.h"
+#include "common/admm_item.h"
+#include "common/checks.h"
+#include "common/math_util.h"
+#include "common/qp_item.h"
 #include "cuda/launch.cuh"
 #include "cuda/qp_item.cuh"
-#include "eq_check.h"
+#include "cuda/riccati_single.cuh"
 
 namespace bsqp {
 namespace cuda {
@@ -59,19 +63,6 @@ size_t AdmmWorkspaceLayout(const QpProblem<T>& prob, int n_h,
     w.tmp = alloc_t(nb * (H + 1) * n_c);
     if (ws) *ws = w;
     return off;
-}
-
-template <class T>
-__device__ inline bool IsNegInf(T v) {
-    return isinf(v) && v < 0;
-}
-template <class T>
-__device__ inline bool IsPosInf(T v) {
-    return isinf(v) && v > 0;
-}
-template <class T>
-__device__ inline T NanToInf(T v) {
-    return v != v ? T(INFINITY) : v;
 }
 
 // Per-row penalty from rho_bar (solver_math.tex, Sec. 2.3).
@@ -131,15 +122,7 @@ __device__ void AdmmProjectUpdate(const QpProblemSingle<T>& prob,
     __syncthreads();
 }
 
-template <class T>
-struct Residuals {
-    T r_prim, r_dual, norm_p, norm_d;
-};
-
-// Step 6 at the relaxed iterate (all inf-norms, NaN -> inf):
-//   r_prim = |M dx + N du - z|,  norm_p = max(|M dx + N du|, |z|),
-//   r_dual = |H x + q + A^T y| (QpStationarity),  norm_d = max(|H x|, |q|, |A^T
-//   y|).
+// Step 6 at the relaxed iterate (Residuals has the definitions).
 template <class T, bool has_eq>
 __device__ Residuals<T> AdmmResiduals(const AdmmParameters<T>& params,
                                       const QpProblemSingle<T>& prob,
@@ -155,31 +138,11 @@ __device__ Residuals<T> AdmmResiduals(const AdmmParameters<T>& params,
     }
     const Stationarity<T> st = QpStationarity<T, has_eq>(params, prob, sol);
     Residuals<T> r;
-    r.r_prim = cuda_la::BlockMax(rp);
-    r.norm_p = cuda_la::BlockMax(np);
+    r.r_prim = la::BlockMax(rp);
+    r.norm_p = la::BlockMax(np);
     r.r_dual = st.res;
     r.norm_d = st.norm;
     return r;
-}
-
-// Step 7: new rho_bar (block-uniform scalar math).
-template <class T>
-__device__ T AdmmUpdateRho(T rho_bar, const Residuals<T>& r,
-                           const AdmmParameters<T>& params) {
-    const T tiny = T(1e-30);
-    T v = rho_bar;
-    if (params.rho_strategy == RhoStrategy::kResidualBalancing) {
-        if (r.r_prim > params.rb_mu * r.r_dual)
-            v = rho_bar * params.rb_tau;
-        else if (r.r_dual > params.rb_mu * r.r_prim)
-            v = rho_bar / params.rb_tau;
-    } else if (params.rho_strategy == RhoStrategy::kOsqp) {
-        const T p = r.r_prim / fmax(r.norm_p, tiny);
-        const T d = r.r_dual / fmax(r.norm_d, tiny);
-        const T f = sqrt(p / fmax(d, tiny));
-        if (f > params.osqp_thr || f * params.osqp_thr < T(1)) v = rho_bar * f;
-    }
-    return fmin(fmax(v, params.rho_min), params.rho_max);
 }
 
 // Step 8: active-set mask (rows with lb == ub are always active, signed by xi).

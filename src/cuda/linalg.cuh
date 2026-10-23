@@ -1,5 +1,5 @@
-#ifndef BSQP_LINALG_CUDA_CUH_
-#define BSQP_LINALG_CUDA_CUH_
+#ifndef SRC_CUDA_LINALG_CUH_
+#define SRC_CUDA_LINALG_CUH_
 // Block-cooperative small dense linear algebra. Every function must be called
 // by ALL threads of the block with identical arguments, and ends with
 // __syncthreads(), so results are visible to the whole block on return.
@@ -7,7 +7,8 @@
 #include <cuda_runtime.h>
 
 namespace bsqp {
-namespace cuda_la {
+namespace cuda {
+namespace la {
 
 // C (m x n) = [C +] op(A) (m x k) * op(B) (k x n); C must not alias A or B.
 template <bool trans_a, bool trans_b, class T>
@@ -109,8 +110,8 @@ __device__ void LuFactor(T* A, int n, int lda, int* piv) {
 
 // X (n x nrhs) <- A^{-1} X using the factor and pivots from LuFactor.
 template <class T>
-__device__ void LuSolveFactored(const T* A, const int* piv, int n, int lda,
-                                T* X, int nrhs, int ldx) {
+__device__ void LuSolve(const T* A, const int* piv, int n, int lda, T* X,
+                        int nrhs, int ldx) {
     for (int col = threadIdx.x; col < nrhs; col += blockDim.x) {
         for (int j = 0; j < n; ++j) {
             const int p = piv[j];
@@ -153,7 +154,8 @@ __device__ T BlockMax(T v) {
     return r;
 }
 
-}  // namespace cuda_la
+}  // namespace la
+}  // namespace cuda
 }  // namespace bsqp
 
-#endif  // BSQP_LINALG_CUDA_CUH_
+#endif  // SRC_CUDA_LINALG_CUH_

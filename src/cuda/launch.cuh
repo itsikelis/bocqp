@@ -8,6 +8,8 @@
 
 #include <cuda_runtime.h>
 
+#include "common/math_util.h"
+
 namespace bsqp {
 namespace cuda {
 
@@ -15,12 +17,6 @@ inline void CudaCheck(cudaError_t e, const char* what) {
     if (e != cudaSuccess)
         throw std::runtime_error(std::string(what) + ": " +
                                  cudaGetErrorString(e));
-}
-
-// Per-item scratch sizes are rounded up so every item's slice stays 16-byte
-// aligned.
-inline size_t Align16(size_t bytes) {
-    return (bytes + 15) & ~static_cast<size_t>(15);
 }
 
 // Threads per block for `n_batch` items of `kernel`. The kernels stride their

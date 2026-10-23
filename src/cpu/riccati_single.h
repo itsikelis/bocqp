@@ -11,72 +11,12 @@
 // = [R' D^T; D -eps I].
 #include <cstddef>
 
-#include <Eigen/Dense>
-
 #include "bsqp/riccati.h"
-#include "types/riccati_state.h"
+#include "common/riccati_state.h"
+#include "cpu/linalg.h"
 
 namespace bsqp {
 namespace cpu {
-
-template <class T>
-using Mat = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
-template <class T>
-using Vec = Eigen::Matrix<T, Eigen::Dynamic, 1>;
-template <class T>
-using ConstMatMap = Eigen::Map<const Mat<T>>;
-template <class T>
-using MatMap = Eigen::Map<Mat<T>>;
-template <class T>
-using ConstVecMap = Eigen::Map<const Vec<T>>;
-template <class T>
-using VecMap = Eigen::Map<Vec<T>>;
-
-// In-place lower Cholesky A = L L^T of the row-major n x n matrix at `a`
-// (only the lower triangle is referenced/updated), as cuda_la::CholFactor.
-template <class T>
-void CholFactor(T* a, int n) {
-    MatMap<T> A(a, n, n);
-    Eigen::LLT<Eigen::Ref<Mat<T>>> llt(A);
-}
-
-// X <- (L L^T)^{-1} X using the factor from CholFactor.
-template <class T, class Derived>
-void CholSolve(const T* l, int n, Eigen::MatrixBase<Derived>& X) {
-    ConstMatMap<T> L(l, n, n);
-    L.template triangularView<Eigen::Lower>().solveInPlace(X);
-    L.transpose().template triangularView<Eigen::Upper>().solveInPlace(X);
-}
-
-// In-place LU with partial pivoting, P A = L U (unit-lower L below the
-// diagonal, U on and above); piv[j] is the row swapped with row j at step j, as
-// cuda_la::LuFactor.
-template <class T>
-void LuFactor(T* a, int n, int* piv) {
-    MatMap<T> A(a, n, n);
-    for (int j = 0; j < n; ++j) {
-        int p;
-        A.col(j).tail(n - j).cwiseAbs().maxCoeff(&p);
-        p += j;
-        piv[j] = p;
-        if (p != j) A.row(j).swap(A.row(p));
-        const int m = n - j - 1;
-        if (m == 0 || A(j, j) == T(0)) continue;
-        A.col(j).tail(m) /= A(j, j);
-        A.bottomRightCorner(m, m).noalias() -=
-            A.col(j).tail(m) * A.row(j).tail(m);
-    }
-}
-
-// X <- A^{-1} X using the factor and pivots from LuFactor.
-template <class T, class Derived>
-void LuSolve(const T* a, const int* piv, int n, Eigen::MatrixBase<Derived>& X) {
-    for (int j = 0; j < n; ++j)
-        if (piv[j] != j) X.row(j).swap(X.row(piv[j]));
-    ConstMatMap<T> A(a, n, n);
-    A.template triangularView<Eigen::UnitLower>().solveInPlace(X);
-    A.template triangularView<Eigen::Upper>().solveInPlace(X);
-}
 
 // Backward pass: Ku, ku, P, p (and Knu, knu); keeps the stage factors in
 // `state` when state.fac != nullptr.
@@ -152,11 +92,11 @@ void RiccatiBackwardSingle(const LqrParameters<T>& params,
 
         // [K_ext | k_ext] = -R_ext^{-1} [S_ext | r_ext]
         if constexpr (has_eq) {
-            LuFactor(rext_k, n_ext, pv);
-            LuSolve(rext_k, pv, n_ext, W);
+            la::LuFactor(rext_k, n_ext, pv);
+            la::LuSolve(rext_k, pv, n_ext, W);
         } else {
-            CholFactor(rext_k, n_u);
-            CholSolve(rext_k, n_u, W);
+            la::CholFactor(rext_k, n_u);
+            la::CholSolve(rext_k, n_u, W);
         }
         W = -W;
 
@@ -219,10 +159,10 @@ void RiccatiLinearBackwardSingle(const LqrProblemSingle<T>& prob,
 
         kext = rext;
         if constexpr (has_eq)
-            LuSolve(fac_k, state.piv + static_cast<size_t>(k) * n_ext, n_ext,
-                    kext);
+            la::LuSolve(fac_k, state.piv + static_cast<size_t>(k) * n_ext,
+                        n_ext, kext);
         else
-            CholSolve(fac_k, n_u, kext);
+            la::CholSolve(fac_k, n_u, kext);
         kext = -kext;
 
         pk.noalias() +=

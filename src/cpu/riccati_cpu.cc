@@ -1,8 +1,9 @@
 #include <vector>
 
 #include "bsqp/riccati.h"
+#include "common/checks.h"
+#include "common/riccati_state.h"
 #include "cpu/riccati_single.h"
-#include "eq_check.h"
 
 namespace bsqp {
 namespace cpu {

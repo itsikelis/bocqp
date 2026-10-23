@@ -4,22 +4,16 @@
 #include <vector>
 
 #include "bsqp/admm.h"
+#include "common/admm_item.h"
+#include "common/checks.h"
+#include "common/math_util.h"
+#include "common/qp_item.h"
 #include "cpu/qp_item.h"
-#include "eq_check.h"
+#include "cpu/riccati_single.h"
 
 namespace bsqp {
 namespace cpu {
 namespace {
-
-template <class T>
-struct Residuals {
-    T r_prim, r_dual, norm_p, norm_d;
-};
-
-template <class T>
-T NanToInf(T v) {
-    return std::isnan(v) ? std::numeric_limits<T>::infinity() : v;
-}
 
 // Per-row penalty from rho_bar.
 template <class T>
@@ -28,8 +22,7 @@ void RowRho(const QpProblemSingle<T>& prob, int n_rows, T rho_bar,
     for (int idx = 0; idx < n_rows; ++idx) {
         T v = rho_bar;
         if (params.row_scaling) {
-            if (std::isinf(prob.lb[idx]) && prob.lb[idx] < 0 &&
-                std::isinf(prob.ub[idx]) && prob.ub[idx] > 0)
+            if (IsNegInf(prob.lb[idx]) && IsPosInf(prob.ub[idx]))
                 v = params.rho_min;
             else if (prob.lb[idx] == prob.ub[idx])
                 v = rho_bar * params.rho_eq_scale;
@@ -73,7 +66,7 @@ void AdmmProjectUpdate(const QpProblemSingle<T>& prob,
     }
 }
 
-// Step 6 at the relaxed iterate (see the CUDA version for definitions).
+// Step 6 at the relaxed iterate (Residuals has the definitions).
 template <class T, bool has_eq>
 Residuals<T> AdmmResiduals(const AdmmParameters<T>& params,
                            const QpProblemSingle<T>& prob,
@@ -91,26 +84,6 @@ Residuals<T> AdmmResiduals(const AdmmParameters<T>& params,
     r.r_dual = st.res;
     r.norm_d = st.norm;
     return r;
-}
-
-// Step 7: new rho_bar.
-template <class T>
-T AdmmUpdateRho(T rho_bar, const Residuals<T>& r,
-                const AdmmParameters<T>& params) {
-    const T tiny = T(1e-30);
-    T v = rho_bar;
-    if (params.rho_strategy == RhoStrategy::kResidualBalancing) {
-        if (r.r_prim > params.rb_mu * r.r_dual)
-            v = rho_bar * params.rb_tau;
-        else if (r.r_dual > params.rb_mu * r.r_prim)
-            v = rho_bar / params.rb_tau;
-    } else if (params.rho_strategy == RhoStrategy::kOsqp) {
-        const T p = r.r_prim / std::max(r.norm_p, tiny);
-        const T d = r.r_dual / std::max(r.norm_d, tiny);
-        const T f = std::sqrt(p / std::max(d, tiny));
-        if (f > params.osqp_thr || f * params.osqp_thr < T(1)) v = rho_bar * f;
-    }
-    return std::min(std::max(v, params.rho_min), params.rho_max);
 }
 
 // Step 8: active-set mask (rows with lb == ub are always active, signed by xi).

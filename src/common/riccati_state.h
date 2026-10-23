@@ -1,5 +1,5 @@
-#ifndef SRC_TYPES_RICCATI_STATE_H_
-#define SRC_TYPES_RICCATI_STATE_H_
+#ifndef SRC_COMMON_RICCATI_STATE_H_
+#define SRC_COMMON_RICCATI_STATE_H_
 // Working buffers of the per-item Riccati recursion, shared by the CPU (one per
 // thread) and CUDA (one per block) backends.
 #include <cstddef>
@@ -34,7 +34,7 @@ struct RiccatiState {
     }
 
     BSQP_HD RiccatiState(void* slice, int n_x, int n_u, int n_ext,
-                            T* stage_fac = nullptr, int* stage_piv = nullptr)
+                         T* stage_fac = nullptr, int* stage_piv = nullptr)
         : fac(stage_fac), piv(stage_piv) {
         PA = static_cast<T*>(slice);
         PB = PA + static_cast<size_t>(n_x) * n_x;
@@ -55,4 +55,4 @@ struct RiccatiState {
 
 }  // namespace bsqp
 
-#endif  // SRC_TYPES_RICCATI_STATE_H_
+#endif  // SRC_COMMON_RICCATI_STATE_H_

@@ -3,70 +3,13 @@
 // Method-agnostic per-item building blocks for the inequality-constrained QP
 // (ADMM now, interior point later). Block-cooperative: all threads call with
 // identical arguments; every function ends with __syncthreads().
-#include "cuda/riccati_single.cuh"
 #include "bsqp/qp.h"
+#include "common/math_util.h"
+#include "common/qp_item.h"
+#include "cuda/linalg.cuh"
 
 namespace bsqp {
 namespace cuda {
-
-// Augmented cost matrices (Q_c, q_c, R_c, r_c, S_c); same shapes as Q, q, R, r,
-// S. Holds batch-level pointers, after AtBatchIdx().
-template <class T>
-struct AugBuffers {
-    T *Qc;
-    T *qc;
-    T *Rc;
-    T *rc;
-    T *Sc;
-
-    __host__ __device__ AugBuffers AtBatchIdx(const QpProblem<T>& prob,
-                                           size_t i) const {
-        const size_t horizon = prob.horizon;
-        const size_t n_x = prob.n_x;
-        const size_t n_u = prob.n_u;
-
-        return {Qc + i * (horizon + 1) * n_x * n_x,
-                qc + i * (horizon + 1) * n_x, Rc + i * horizon * n_u * n_u,
-                rc + i * horizon * n_u, Sc + i * horizon * n_u * n_x};
-    }
-};
-
-// Inner LQR of the QP: the dynamics and equalities of `prob` with the
-// (batch-level) augmented cost.
-template <class T>
-__host__ __device__ LqrProblem<T> MakeAugProblem(const QpProblem<T>& prob,
-                                                 const AugBuffers<T>& aug) {
-    LqrProblem<T> a{};
-    a.n_batch = prob.n_batch;
-    a.horizon = prob.horizon;
-    a.n_x = prob.n_x;
-    a.n_u = prob.n_u;
-    a.A = prob.A;
-    a.B = prob.B;
-    a.b = prob.b;
-    a.Q = aug.Qc;
-    a.q = aug.qc;
-    a.R = aug.Rc;
-    a.r = aug.rc;
-    a.S = aug.Sc;
-    a.n_h = prob.n_h;
-    a.C = prob.C;
-    a.D = prob.D;
-    a.d = prob.d;
-    return a;
-}
-
-// Solution of the inner LQR: dx, du, mu, nu are those of the QP solution, the
-// rest (Ku, ku, P, p, Knu, knu) is taken from `buf`.
-template <class T>
-__host__ __device__ LqrSolution<T> MakeLqrSolution(const QpSolution<T>& sol,
-                                                   LqrSolution<T> buf) {
-    buf.dx = sol.dx;
-    buf.du = sol.du;
-    buf.mu = sol.mu;
-    buf.nu = sol.nu;
-    return buf;
-}
 
 // Q_c = Q + M^T diag(w) M + sigma I,  R_c = R + N^T diag(w) N + sigma I,  S_c =
 // S + N^T diag(w) M. w is a per-row weight [horizon+1, n_c] (ADMM: rho; IPM:
@@ -164,12 +107,6 @@ __device__ void ConstraintEval(const QpProblemSingle<T>& prob, const T* dx,
     __syncthreads();
 }
 
-template <class T>
-struct Stationarity {
-    T res;   // || H x + q + A^T y ||_inf
-    T norm;  // max(||H x||, ||q||, ||A^T y||)_inf (OSQP-style normalizer)
-};
-
 // Stationarity of the original QP at the (dx, du) of `sol`, with dynamics
 // multipliers mu, equality multipliers nu and inequality multipliers xi =
 // ineq_mult (block-reduced, NaN -> inf):
@@ -239,10 +176,10 @@ __device__ Stationarity<T> QpStationarity(const QpParameters<T>& params,
             }
         }
         const T res = fabs(hx + lin + ay);
-        rmax = fmax(rmax, res != res ? T(INFINITY) : res);
+        rmax = fmax(rmax, NanToInf(res));
         nmax = fmax(nmax, fmax(fabs(hx), fmax(fabs(lin), fabs(ay))));
     }
-    return {cuda_la::BlockMax(rmax), cuda_la::BlockMax(nmax)};
+    return {la::BlockMax(rmax), la::BlockMax(nmax)};
 }
 
 }  // namespace cuda

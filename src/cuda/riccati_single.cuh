@@ -10,14 +10,14 @@
 // has_eq = false : typical recursion, Cholesky on R'.
 // has_eq = true  : stage equality constraints C dx + D du + d = 0, LU on R_ext
 // = [R' D^T; D -eps I].
-#include "bsqp/linalg_cuda.cuh"
 #include "bsqp/riccati.h"
-#include "types/riccati_state.h"
+#include "common/riccati_state.h"
+#include "cuda/linalg.cuh"
 
 namespace bsqp {
 namespace cuda {
 
-using cuda_la::Gemm;
+using la::Gemm;
 
 // Backward pass: Ku, ku, P, p (and Knu, knu); keeps the stage factors in
 // `state` when state.fac != nullptr.
@@ -112,11 +112,11 @@ __device__ void RiccatiBackwardSingle(const LqrParameters<T>& params,
         __syncthreads();
 
         if constexpr (has_eq) {
-            cuda_la::LuFactor(Rext, n_ext, n_ext, pv);
-            cuda_la::LuSolveFactored(Rext, pv, n_ext, n_ext, W, n_cols, n_cols);
+            la::LuFactor(Rext, n_ext, n_ext, pv);
+            la::LuSolve(Rext, pv, n_ext, n_ext, W, n_cols, n_cols);
         } else {
-            cuda_la::CholFactor(Rext, n_u, n_u);
-            cuda_la::CholSolve(Rext, n_u, n_u, W, n_cols, n_cols);
+            la::CholFactor(Rext, n_u, n_u);
+            la::CholSolve(Rext, n_u, n_u, W, n_cols, n_cols);
         }
 
         for (int idx = tid; idx < n_ext * n_cols; idx += n_threads) {
@@ -207,11 +207,10 @@ __device__ void RiccatiLinearBackwardSingle(const LqrProblemSingle<T>& prob,
             kext[idx] = rext[idx];
         __syncthreads();
         if constexpr (has_eq)
-            cuda_la::LuSolveFactored(fac + k * sz_ee,
-                                     piv + static_cast<size_t>(k) * n_ext,
-                                     n_ext, n_ext, kext, 1, 1);
+            la::LuSolve(fac + k * sz_ee, piv + static_cast<size_t>(k) * n_ext,
+                        n_ext, n_ext, kext, 1, 1);
         else
-            cuda_la::CholSolve(fac + k * sz_ee, n_u, n_u, kext, 1, 1);
+            la::CholSolve(fac + k * sz_ee, n_u, n_u, kext, 1, 1);
 
         for (int idx = tid; idx < n_ext; idx += n_threads) {
             const T v = -kext[idx];

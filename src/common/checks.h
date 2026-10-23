@@ -1,5 +1,5 @@
-#ifndef SRC_EQ_CHECK_H_
-#define SRC_EQ_CHECK_H_
+#ifndef SRC_COMMON_CHECKS_H_
+#define SRC_COMMON_CHECKS_H_
 #include <stdexcept>
 
 #include "bsqp/qp.h"
@@ -35,4 +35,4 @@ void CheckEq(const QpProblem<T>& prob, const QpSolution<T>& sol) {
 
 }  // namespace bsqp
 
-#endif  // SRC_EQ_CHECK_H_
+#endif  // SRC_COMMON_CHECKS_H_
