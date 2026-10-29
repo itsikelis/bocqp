@@ -25,14 +25,12 @@ int main() {
     for (size_t i = 0; i < n_batch; ++i)
         x0[i * n_x + 0] = -2.0 + 4.0 * i / (n_batch - 1);
 
-    // Dynamics and cost.
-    std::vector<double> A(n_batch * horizon * n_x * n_x),
-        B(n_batch * horizon * n_x * n_u), b(n_batch * horizon * n_x, 0.0);
-    std::vector<double> Q(n_batch * (horizon + 1) * n_x * n_x, 0.0),
-        q(n_batch * (horizon + 1) * n_x, 0.0);
-    std::vector<double> R(n_batch * horizon * n_u * n_u),
-        r(n_batch * horizon * n_u, 0.0);
-    std::vector<double> S(n_batch * horizon * n_u * n_x, 0.0);
+    // Allocates every array of the batch (problem, solution and solver state),
+    // zero-initialized; the dynamics and cost are filled in below. Default
+    // parameters: no regularization (R is positive definite).
+    bsqp::RiccatiBatch<double> lqr =
+        bsqp::MakeRiccatiCpu<double>(n_batch, horizon, n_x, n_u);
+    double *A = lqr.A, *B = lqr.B, *b = lqr.b, *Q = lqr.Q, *R = lqr.R;
     for (size_t i = 0; i < n_batch; ++i) {
         for (size_t k = 0; k < horizon; ++k) {
             const size_t ik = i * horizon + k;
@@ -59,47 +57,15 @@ int main() {
         b[i * horizon * n_x + 1] = A0[2] * x0i[0] + A0[3] * x0i[1];
     }
 
-    bsqp::LqrProblem<double> prob{};
-    prob.n_batch = n_batch;
-    prob.horizon = horizon;
-    prob.n_x = n_x;
-    prob.n_u = n_u;
-    prob.A = A.data();
-    prob.B = B.data();
-    prob.b = b.data();
-    prob.Q = Q.data();
-    prob.q = q.data();
-    prob.R = R.data();
-    prob.r = r.data();
-    prob.S = S.data();
-
-    // Default parameters: no regularization (R is positive definite).
-    const bsqp::LqrParameters<double> params{};
-
-    // The recursion writes every output; nothing is read on entry.
-    std::vector<double> dx(n_batch * (horizon + 1) * n_x);
-    std::vector<double> du(n_batch * horizon * n_u);
-    std::vector<double> Ku(n_batch * horizon * n_u * n_x);
-    std::vector<double> ku(n_batch * horizon * n_u);
-    std::vector<double> P(n_batch * (horizon + 1) * n_x * n_x);
-    std::vector<double> p(n_batch * (horizon + 1) * n_x);
-    std::vector<double> mu(n_batch * (horizon + 1) * n_x);
-
-    bsqp::LqrSolution<double> sol{};
-    sol.dx = dx.data();
-    sol.du = du.data();
-    sol.Ku = Ku.data();
-    sol.ku = ku.data();
-    sol.P = P.data();
-    sol.p = p.data();
-    sol.mu = mu.data();
-
-    // The batch items are split over the OpenMP threads.
+    // Backward then forward pass; the batch items are split over the OpenMP
+    // threads. The solution is written to lqr.dx, lqr.du, lqr.mu.
     const auto t0 = std::chrono::steady_clock::now();
-    bsqp::Riccati(params, prob, sol);
+    bsqp::RiccatiBackwardBatch(lqr);
+    bsqp::RiccatiForwardBatch(lqr);
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();
+    const double *dx = lqr.dx, *du = lqr.du;
 
     // Largest violation of dx_{k+1} = A dx_k + B du_k + b_k over the batch.
     double max_u = 0.0, max_v = 0.0, max_dyn = 0.0;
@@ -131,5 +97,6 @@ int main() {
     std::printf(
         "max |u| = %.4f, max |v| = %.4f, max dynamics residual = %.2e\n", max_u,
         max_v, max_dyn);
+    bsqp::FreeRiccatiCpu(lqr);
     return std::isfinite(max_dyn) && max_dyn < 1e-9 ? 0 : 1;
 }

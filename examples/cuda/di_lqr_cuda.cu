@@ -25,28 +25,21 @@
         }                                                                   \
     } while (0)
 
-// Device copy of a host array, freed when it goes out of scope.
+// Copies a host array into device memory of the same size.
 template <class T>
-struct DeviceArray {
-    T* ptr = nullptr;
-    size_t size;
+void Upload(T* device, const std::vector<T>& host) {
+    CUDA_CHECK(cudaMemcpy(device, host.data(), host.size() * sizeof(T),
+                          cudaMemcpyHostToDevice));
+}
 
-    explicit DeviceArray(const std::vector<T>& host) : size(host.size()) {
-        CUDA_CHECK(cudaMalloc(&ptr, size * sizeof(T)));
-        CUDA_CHECK(cudaMemcpy(ptr, host.data(), size * sizeof(T),
-                              cudaMemcpyHostToDevice));
-    }
-    ~DeviceArray() { cudaFree(ptr); }
-    DeviceArray(const DeviceArray&) = delete;
-    DeviceArray& operator=(const DeviceArray&) = delete;
-
-    std::vector<T> ToHost() const {
-        std::vector<T> host(size);
-        CUDA_CHECK(cudaMemcpy(host.data(), ptr, size * sizeof(T),
-                              cudaMemcpyDeviceToHost));
-        return host;
-    }
-};
+// Host copy of `size` elements of device memory.
+template <class T>
+std::vector<T> Download(const T* device, size_t size) {
+    std::vector<T> host(size);
+    CUDA_CHECK(cudaMemcpy(host.data(), device, size * sizeof(T),
+                          cudaMemcpyDeviceToHost));
+    return host;
+}
 
 int main() {
     // n_batch double integrators that differ only in their initial position,
@@ -91,56 +84,35 @@ int main() {
         b[i * horizon * n_x + 1] = A0[2] * x0i[0] + A0[3] * x0i[1];
     }
 
-    // Problem data on the device.
-    const DeviceArray<double> d_A(A), d_B(B), d_b(b), d_Q(Q), d_q(q), d_R(R),
-        d_r(r), d_S(S);
+    // Allocates every array of the batch (problem, solution and solver state)
+    // in device memory, zero-initialized, and copies the problem there.
+    // Default parameters: no regularization (R is positive definite); they
+    // are part of `lqr`, which is passed by value to the kernels.
+    bsqp::RiccatiBatch<double> lqr =
+        bsqp::MakeRiccatiCuda<double>(n_batch, horizon, n_x, n_u);
+    Upload(lqr.A, A);
+    Upload(lqr.B, B);
+    Upload(lqr.b, b);
+    Upload(lqr.Q, Q);
+    Upload(lqr.q, q);
+    Upload(lqr.R, R);
+    Upload(lqr.r, r);
+    Upload(lqr.S, S);
 
-    bsqp::LqrProblem<double> prob{};
-    prob.n_batch = n_batch;
-    prob.horizon = horizon;
-    prob.n_x = n_x;
-    prob.n_u = n_u;
-    prob.A = d_A.ptr;
-    prob.B = d_B.ptr;
-    prob.b = d_b.ptr;
-    prob.Q = d_Q.ptr;
-    prob.q = d_q.ptr;
-    prob.R = d_R.ptr;
-    prob.r = d_r.ptr;
-    prob.S = d_S.ptr;
-
-    // Default parameters: no regularization (R is positive definite). The
-    // parameters are passed by value to the kernel, so they stay on the host.
-    const bsqp::LqrParameters<double> params{};
-
-    // Solution buffers on the device; the recursion writes every output.
-    const DeviceArray<double> d_dx(
-        std::vector<double>(n_batch * (horizon + 1) * n_x, 0.0)),
-        d_du(std::vector<double>(n_batch * horizon * n_u, 0.0)),
-        d_Ku(std::vector<double>(n_batch * horizon * n_u * n_x, 0.0)),
-        d_ku(std::vector<double>(n_batch * horizon * n_u, 0.0)),
-        d_P(std::vector<double>(n_batch * (horizon + 1) * n_x * n_x, 0.0)),
-        d_p(std::vector<double>(n_batch * (horizon + 1) * n_x, 0.0)),
-        d_mu(std::vector<double>(n_batch * (horizon + 1) * n_x, 0.0));
-
-    bsqp::LqrSolution<double> sol{};
-    sol.dx = d_dx.ptr;
-    sol.du = d_du.ptr;
-    sol.Ku = d_Ku.ptr;
-    sol.ku = d_ku.ptr;
-    sol.P = d_P.ptr;
-    sol.p = d_p.ptr;
-    sol.mu = d_mu.ptr;
-
-    // One GPU thread block per batch item, on the default stream.
+    // Backward then forward pass, one GPU thread block per batch item, on the
+    // default stream.
     const auto t0 = std::chrono::steady_clock::now();
-    bsqp::Riccati(params, prob, sol, /*stream=*/nullptr);
+    bsqp::RiccatiBackwardBatch(lqr, /*stream=*/nullptr);
+    bsqp::RiccatiForwardBatch(lqr, /*stream=*/nullptr);
     CUDA_CHECK(cudaDeviceSynchronize());
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();
 
-    const std::vector<double> dx = d_dx.ToHost(), du = d_du.ToHost();
+    const std::vector<double> dx = Download(lqr.dx,
+                                            n_batch * (horizon + 1) * n_x),
+                              du = Download(lqr.du, n_batch * horizon * n_u);
+    bsqp::FreeRiccatiCuda(lqr);
 
     // Largest violation of dx_{k+1} = A dx_k + B du_k + b_k over the batch.
     double max_u = 0.0, max_v = 0.0, max_dyn = 0.0;
