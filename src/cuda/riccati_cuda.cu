@@ -10,31 +10,30 @@ namespace bsqp {
 namespace cuda {
 namespace {
 
-// One block per batch item; its scratch slice holds a RiccatiState (with the
-// pivots for has_eq).
-template <class T, bool has_eq>
-__global__ void RiccatiKernel(LqrParameters<T> params, LqrProblem<T> prob,
-                              LqrSolution<T> sol, unsigned char* gscratch,
-                              size_t item_bytes) {
+template <class T>
+__global__ void BackwardKernel(RiccatiBatch<T> r) {
     const size_t i = blockIdx.x;
-    const LqrProblemSingle<T> prob_i = prob.AtBatchIdx(i);
-    const LqrSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
-    const int n_ext = prob.n_u + (has_eq ? prob.n_h : 0);
-
-    const RiccatiState<T> state(BlockScratch(gscratch, item_bytes), prob.n_x,
-                                prob.n_u, n_ext);
-    RiccatiBackwardSingle<T, has_eq>(params, prob_i, sol_i, state);
-    RiccatiForwardSingle<T, has_eq>(prob_i, sol_i);
+    const RiccatiItem<T> r_i = r.(i);
+    RiccatiBackwardItem<T>(r_i);
 }
 
-template <class T, bool has_eq>
-void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-         const LqrSolution<T>& sol, cudaStream_t stream) {
-    const int n_h = has_eq ? prob.n_h : 0;
-    const int n_ext = prob.n_u + n_h;
-    const size_t bytes =
-        RiccatiState<T>::Bytes(prob.n_x, prob.n_u, n_ext, has_eq);
-    LaunchPerItem(RiccatiKernel<T, has_eq>, prob.n_batch, bytes,
+template <class T>
+__global__ void ForwardKernel(RiccatiBatch<T> r) {
+    const size_t i = blockIdx.x;
+    const RiccatiItem<T> r_i = r.(i);
+    ForwardItem<T>(r_i);
+}
+
+template <class T>
+void RunBackward(const RiccatiBatch<T>& r, cudaStream_t stream) {
+    LaunchPerItem(BackwardKernel<T>, r.n_batch, bytes,
+                  std::max(static_cast<int>(prob.n_x), n_ext), stream,
+                  "riccati kernel launch", params, prob, sol);
+}
+
+template <class T>
+void RunForward(const RiccatiBatch<T>& r, cudaStream_t stream) {
+    LaunchPerItem(ForwardKernel<T>, r.n_batch, bytes,
                   std::max(static_cast<int>(prob.n_x), n_ext), stream,
                   "riccati kernel launch", params, prob, sol);
 }
@@ -43,11 +42,15 @@ void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
 }  // namespace cuda
 
 template <class T>
-void Riccati(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-             const LqrSolution<T>& sol, cudaStream_t stream) {
-    if (prob.n_h == 0) return cuda::Run<T, false>(params, prob, sol, stream);
-    CheckEq(prob, sol);
-    cuda::Run<T, true>(params, prob, sol, stream);
+void RiccatiBackwardBatch(const RiccatiBatch& r, cudaStream_t stream) {
+    // CheckEq(prob, sol);
+    return cuda::RunBackward<T>(r, stream)
+}
+
+template <class T>
+void RiccatiForwardBatch(const RiccatiBatch& r, cudaStream_t stream) {
+    // CheckEq(prob, sol);
+    return cuda::RunForward<T>(r, stream)
 }
 
 #define BSQP_INST(T)                                                        \

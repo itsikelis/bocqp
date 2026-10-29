@@ -12,86 +12,85 @@
 #include <cstddef>
 
 #include "bsqp/riccati.h"
-#include "common/riccati_state.h"
 #include "cpu/linalg.h"
 
 namespace bsqp {
 namespace cpu {
 
 // Backward pass: Ku, ku, P, p (and Knu, knu); keeps the stage factors in
-// `state` when state.fac != nullptr.
-template <class T, bool has_eq>
-void RiccatiBackwardSingle(const LqrParameters<T>& params,
-                           const LqrProblemSingle<T>& prob,
-                           const LqrSolutionSingle<T>& sol,
-                           const RiccatiState<T>& state) {
-    const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_h = has_eq ? prob.n_h : 0;
+// `r` when r.fac != nullptr.
+void RiccatiBackwardItem(const RiccatiBatch& r) {
+    bool has_eq = r.n_h > 0;
+
+    const int horizon = r.horizon;
+    const int n_x = r.n_x;
+    const int n_u = r.n_u;
+    const int n_h = has_eq ? r.n_h : 0;
     const int n_ext = n_u + n_h, n_cols = n_x + 1;
-    const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
-                 sz_xu = static_cast<size_t>(n_x) * n_u,
-                 sz_uu = static_cast<size_t>(n_u) * n_u,
-                 sz_ux = static_cast<size_t>(n_u) * n_x,
-                 sz_hx = static_cast<size_t>(n_h) * n_x,
-                 sz_hu = static_cast<size_t>(n_h) * n_u,
-                 sz_ee = static_cast<size_t>(n_ext) * n_ext;
 
-    MatMap<T> PA(state.PA, n_x, n_x), PB(state.PB, n_x, n_u);
-    VecMap<T> lin(state.lin, n_x);
-    MatMap<T> W(state.W, n_ext, n_cols), Ws(state.Ws, n_ext, n_cols);
+    const size_t sz_xx = static_cast<size_t>(n_x) * n_x;
+    const size_t sz_xu = static_cast<size_t>(n_x) * n_u;
+    const size_t sz_uu = static_cast<size_t>(n_u) * n_u;
+    const size_t sz_ux = static_cast<size_t>(n_u) * n_x;
+    const size_t sz_hx = static_cast<size_t>(n_h) * n_x;
+    const size_t sz_hu = static_cast<size_t>(n_h) * n_u;
+    const size_t sz_ee = static_cast<size_t>(n_ext) * n_ext;
 
-    MatMap<T>(sol.P + horizon * sz_xx, n_x, n_x) =
-        ConstMatMap<T>(prob.Q + horizon * sz_xx, n_x, n_x);
-    VecMap<T>(sol.p + horizon * n_x, n_x) =
-        ConstVecMap<T>(prob.q + horizon * n_x, n_x);
+    MatMap<T> PA(r.PA, n_x, n_x), PB(r.PB, n_x, n_u);
+    VecMap<T> lin(r.lin, n_x);
+    MatMap<T> W(r.W, n_ext, n_cols), Ws(r.Ws, n_ext, n_cols);
+
+    MatMap<T>(r.P + horizon * sz_xx, n_x, n_x) =
+        ConstMatMap<T>(r.Q + horizon * sz_xx, n_x, n_x);
+    VecMap<T>(r.p + horizon * n_x, n_x) =
+        ConstVecMap<T>(r.q + horizon * n_x, n_x);
 
     for (int k = horizon - 1; k >= 0; --k) {
-        ConstMatMap<T> Ak(prob.A + k * sz_xx, n_x, n_x),
-            Bk(prob.B + k * sz_xu, n_x, n_u);
-        ConstMatMap<T> Pn(sol.P + (k + 1) * sz_xx, n_x, n_x);
-        MatMap<T> Pk(sol.P + k * sz_xx, n_x, n_x);
-        VecMap<T> pk(sol.p + k * n_x, n_x);
-        T* rext_k = state.fac ? state.fac + k * sz_ee : state.Rext;
-        int* pv =
-            state.fac ? state.piv + static_cast<size_t>(k) * n_ext : state.piv;
+        ConstMatMap<T> Ak(r.A + k * sz_xx, n_x, n_x),
+            Bk(r.B + k * sz_xu, n_x, n_u);
+        ConstMatMap<T> Pn(r.P + (k + 1) * sz_xx, n_x, n_x);
+        MatMap<T> Pk(r.P + k * sz_xx, n_x, n_x);
+        VecMap<T> pk(r.p + k * n_x, n_x);
+        T* rext_k = r.fac ? r.fac + k * sz_ee : r.Rext;
+        int* pv = r.fac ? r.piv + static_cast<size_t>(k) * n_ext : r.piv;
         MatMap<T> Rext(rext_k, n_ext, n_ext);
 
         PA.noalias() = Pn * Ak;
         PB.noalias() = Pn * Bk;
-        lin.noalias() = Pn * ConstVecMap<T>(prob.b + k * n_x, n_x);
-        lin += ConstVecMap<T>(sol.p + (k + 1) * n_x, n_x);
+        lin.noalias() = Pn * ConstVecMap<T>(r.b + k * n_x, n_x);
+        lin += ConstVecMap<T>(r.p + (k + 1) * n_x, n_x);
 
-        Pk = ConstMatMap<T>(prob.Q + k * sz_xx, n_x,
+        Pk = ConstMatMap<T>(r.Q + k * sz_xx, n_x,
                             n_x);  // Q' accumulates into P_k
         Pk.noalias() += Ak.transpose() * PA;
-        pk = ConstVecMap<T>(prob.q + k * n_x, n_x);  // q' accumulates into p_k
+        pk = ConstVecMap<T>(r.q + k * n_x,
+                            n_x);  // q' accumulates into p_k
         pk.noalias() += Ak.transpose() * lin;
 
         // R_ext = [R' D^T; D -eps I], W = [S_ext | r_ext] = [S' r'; C d]
         auto Rp = Rext.topLeftCorner(n_u, n_u);
-        Rp = ConstMatMap<T>(prob.R + k * sz_uu, n_u, n_u);
-        Rp.diagonal().array() += params.gamma;
+        Rp = ConstMatMap<T>(r.R + k * sz_uu, n_u, n_u);
+        Rp.diagonal().array() += params_.gamma;
         Rp.noalias() += Bk.transpose() * PB;
-        W.topLeftCorner(n_u, n_x) =
-            ConstMatMap<T>(prob.S + k * sz_ux, n_u, n_x);
+        W.topLeftCorner(n_u, n_x) = ConstMatMap<T>(r.S + k * sz_ux, n_u, n_x);
         W.topLeftCorner(n_u, n_x).noalias() += Bk.transpose() * PA;
-        W.col(n_x).head(n_u) = ConstVecMap<T>(prob.r + k * n_u, n_u);
+        W.col(n_x).head(n_u) = ConstVecMap<T>(r.r + k * n_u, n_u);
         W.col(n_x).head(n_u).noalias() += Bk.transpose() * lin;
-        if constexpr (has_eq) {
-            ConstMatMap<T> Dk(prob.D + k * sz_hu, n_h, n_u);
+        if (has_eq) {
+            ConstMatMap<T> Dk(r.D + k * sz_hu, n_h, n_u);
             Rext.topRightCorner(n_u, n_h) = Dk.transpose();
             Rext.bottomLeftCorner(n_h, n_u) = Dk;
             Rext.bottomRightCorner(n_h, n_h).setZero();
             Rext.bottomRightCorner(n_h, n_h).diagonal().setConstant(
-                -params.eps);
+                -params_.eps);
             W.bottomLeftCorner(n_h, n_x) =
-                ConstMatMap<T>(prob.C + k * sz_hx, n_h, n_x);
-            W.col(n_x).tail(n_h) = ConstVecMap<T>(prob.d + k * n_h, n_h);
+                ConstMatMap<T>(r.C + k * sz_hx, n_h, n_x);
+            W.col(n_x).tail(n_h) = ConstVecMap<T>(r.d + k * n_h, n_h);
         }
         Ws = W;
 
         // [K_ext | k_ext] = -R_ext^{-1} [S_ext | r_ext]
-        if constexpr (has_eq) {
+        if (has_eq) {
             la::LuFactor(rext_k, n_ext, pv);
             la::LuSolve(rext_k, pv, n_ext, W);
         } else {
@@ -108,108 +107,112 @@ void RiccatiBackwardSingle(const LqrParameters<T>& params,
             for (int c = a + 1; c < n_x; ++c)
                 Pk(a, c) = Pk(c, a) = T(0.5) * (Pk(a, c) + Pk(c, a));
 
-        MatMap<T>(sol.Ku + k * sz_ux, n_u, n_x) = W.topLeftCorner(n_u, n_x);
-        VecMap<T>(sol.ku + k * n_u, n_u) = W.col(n_x).head(n_u);
-        if constexpr (has_eq) {
-            MatMap<T>(sol.Knu + k * sz_hx, n_h, n_x) =
+        MatMap<T>(r.Ku + k * sz_ux, n_u, n_x) = W.topLeftCorner(n_u, n_x);
+        VecMap<T>(r.ku + k * n_u, n_u) = W.col(n_x).head(n_u);
+        if (has_eq) {
+            MatMap<T>(r.Knu + k * sz_hx, n_h, n_x) =
                 W.bottomLeftCorner(n_h, n_x);
-            VecMap<T>(sol.knu + k * n_h, n_h) = W.col(n_x).tail(n_h);
+            VecMap<T>(r.knu + k * n_h, n_h) = W.col(n_x).tail(n_h);
         }
     }
 }
 
-// Backward pass for the linear terms only (p, ku, knu), reusing P, Ku, Knu and
-// the per-stage factors stored in `state` (state.fac != nullptr) by a previous
-// RiccatiBackwardSingle with the same Q, R, S (only q, r changed). Uses
-// S_ext^T k_ext = K_ext^T r_ext (from S_ext = -R_ext K_ext, R_ext symmetric).
-template <class T, bool has_eq>
-void RiccatiLinearBackwardSingle(const LqrProblemSingle<T>& prob,
-                                 const LqrSolutionSingle<T>& sol,
-                                 const RiccatiState<T>& state) {
-    const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_h = has_eq ? prob.n_h : 0;
+// Forward pass from dx_0 = 0, then mu_k = P_k dx_k + p_k (and nu_k = Knu_k
+// dx_k + knu_k).
+void RiccatiForwardItem(const RiccatiBatch& r) {
+    bool has_eq = r.n_h > 0;
+
+    const int horizon = r.horizon;
+    const int n_x = r.n_x;
+    const int n_u = r.n_u;
+    const int n_h = has_eq ? r.n_h : 0;
+
+    const size_t sz_xx = static_cast<size_t>(n_x) * n_x;
+    const size_t sz_xu = static_cast<size_t>(n_x) * n_u;
+    const size_t sz_ux = static_cast<size_t>(n_u) * n_x;
+    const size_t sz_hx = static_cast<size_t>(n_h) * n_x;
+
+    VecMap<T>(r.dx, n_x).setZero();
+    for (int k = 0; k < horizon; ++k) {
+        VecMap<T> dxk(r.dx + k * n_x, n_x), dxn(r.dx + (k + 1) * n_x, n_x),
+            duk(r.du + k * n_u, n_u);
+        duk = ConstVecMap<T>(r.ku + k * n_u, n_u);
+        duk.noalias() += ConstMatMap<T>(r.Ku + k * sz_ux, n_u, n_x) * dxk;
+        if (has_eq) {
+            VecMap<T> nk(r.nu + k * n_h, n_h);
+            nk = ConstVecMap<T>(r.knu + k * n_h, n_h);
+            nk.noalias() += ConstMatMap<T>(r.Knu + k * sz_hx, n_h, n_x) * dxk;
+        }
+        dxn = ConstVecMap<T>(r.b + k * n_x, n_x);
+        dxn.noalias() += ConstMatMap<T>(r.A + k * sz_xx, n_x, n_x) * dxk;
+        dxn.noalias() += ConstMatMap<T>(r.B + k * sz_xu, n_x, n_u) * duk;
+    }
+    for (int k = 0; k <= horizon; ++k) {
+        VecMap<T> muk(r.mu + k * n_x, n_x);
+        muk = ConstVecMap<T>(r.p + k * n_x, n_x);
+        muk.noalias() += ConstMatMap<T>(r.P + k * sz_xx, n_x, n_x) *
+                         ConstVecMap<T>(r.dx + k * n_x, n_x);
+    }
+}
+
+// Backward pass for the linear terms only (p, ku, knu), reusing P, Ku, Knu
+// and the per-stage factors stored in `r` (r.fac != nullptr) by a
+// previous RiccatiBackwardSingle with the same Q, R, S (only q, r changed).
+// Uses S_ext^T k_ext = K_ext^T r_ext (from S_ext = -R_ext K_ext, R_ext
+// symmetric).
+void BackwardLinearItem(const RiccatiBatch& r) {
+    bool has_eq = r.n_h > 0;
+
+    const int horizon = r.horizon;
+    const int n_x = r.n_x;
+    const int n_u = r.n_u;
+    const int n_h = has_eq ? r.n_h : 0;
     const int n_ext = n_u + n_h;
-    const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
-                 sz_xu = static_cast<size_t>(n_x) * n_u,
-                 sz_ux = static_cast<size_t>(n_u) * n_x,
-                 sz_hx = static_cast<size_t>(n_h) * n_x,
-                 sz_ee = static_cast<size_t>(n_ext) * n_ext;
 
-    VecMap<T> lin(state.lin, n_x);
-    VecMap<T> rext(state.W, n_ext);  // r_ext = [r'; d]
-    VecMap<T> kext(state.Ws, n_ext);
+    const size_t sz_xx = static_cast<size_t>(n_x) * n_x;
+    const size_t sz_xu = static_cast<size_t>(n_x) * n_u;
+    const size_t sz_ux = static_cast<size_t>(n_u) * n_x;
+    const size_t sz_hx = static_cast<size_t>(n_h) * n_x;
+    const size_t sz_ee = static_cast<size_t>(n_ext) * n_ext;
 
-    VecMap<T>(sol.p + horizon * n_x, n_x) =
-        ConstVecMap<T>(prob.q + horizon * n_x, n_x);
+    VecMap<T> lin(r.lin, n_x);
+    VecMap<T> rext(r.W, n_ext);  // r_ext = [r'; d]
+    VecMap<T> kext(r.Ws, n_ext);
+
+    VecMap<T>(r.p + horizon * n_x, n_x) =
+        ConstVecMap<T>(r.q + horizon * n_x, n_x);
     for (int k = horizon - 1; k >= 0; --k) {
-        ConstMatMap<T> Ak(prob.A + k * sz_xx, n_x, n_x),
-            Bk(prob.B + k * sz_xu, n_x, n_u);
-        VecMap<T> pk(sol.p + k * n_x, n_x);
-        const T* fac_k = state.fac + k * sz_ee;
+        ConstMatMap<T> Ak(r.A + k * sz_xx, n_x, n_x),
+            Bk(r.B + k * sz_xu, n_x, n_u);
+        VecMap<T> pk(r.p + k * n_x, n_x);
+        const T* fac_k = r.fac + k * sz_ee;
 
-        lin.noalias() = ConstMatMap<T>(sol.P + (k + 1) * sz_xx, n_x, n_x) *
-                        ConstVecMap<T>(prob.b + k * n_x, n_x);
-        lin += ConstVecMap<T>(sol.p + (k + 1) * n_x, n_x);
-        pk = ConstVecMap<T>(prob.q + k * n_x, n_x);
+        lin.noalias() = ConstMatMap<T>(r.P + (k + 1) * sz_xx, n_x, n_x) *
+                        ConstVecMap<T>(r.b + k * n_x, n_x);
+        lin += ConstVecMap<T>(r.p + (k + 1) * n_x, n_x);
+        pk = ConstVecMap<T>(r.q + k * n_x, n_x);
         pk.noalias() += Ak.transpose() * lin;
-        rext.head(n_u) = ConstVecMap<T>(prob.r + k * n_u, n_u);
+        rext.head(n_u) = ConstVecMap<T>(r.r + k * n_u, n_u);
         rext.head(n_u).noalias() += Bk.transpose() * lin;
-        if constexpr (has_eq)
-            rext.tail(n_h) = ConstVecMap<T>(prob.d + k * n_h, n_h);
+        if (has_eq) rext.tail(n_h) = ConstVecMap<T>(r.d + k * n_h, n_h);
 
         kext = rext;
-        if constexpr (has_eq)
-            la::LuSolve(fac_k, state.piv + static_cast<size_t>(k) * n_ext,
-                        n_ext, kext);
+        if (has_eq)
+            la::LuSolve(fac_k, r.piv + static_cast<size_t>(k) * n_ext, n_ext,
+                        kext);
         else
             la::CholSolve(fac_k, n_u, kext);
         kext = -kext;
 
-        pk.noalias() +=
-            ConstMatMap<T>(sol.Ku + k * sz_ux, n_u, n_x).transpose() *
-            rext.head(n_u);
-        VecMap<T>(sol.ku + k * n_u, n_u) = kext.head(n_u);
-        if constexpr (has_eq) {
+        pk.noalias() += ConstMatMap<T>(r.Ku + k * sz_ux, n_u, n_x).transpose() *
+                        rext.head(n_u);
+        VecMap<T>(r.ku + k * n_u, n_u) = kext.head(n_u);
+        if (has_eq) {
             pk.noalias() +=
-                ConstMatMap<T>(sol.Knu + k * sz_hx, n_h, n_x).transpose() *
+                ConstMatMap<T>(r.Knu + k * sz_hx, n_h, n_x).transpose() *
                 rext.tail(n_h);
-            VecMap<T>(sol.knu + k * n_h, n_h) = kext.tail(n_h);
+            VecMap<T>(r.knu + k * n_h, n_h) = kext.tail(n_h);
         }
-    }
-}
-
-// Forward pass from dx_0 = 0, then mu_k = P_k dx_k + p_k (and nu_k = Knu_k dx_k
-// + knu_k).
-template <class T, bool has_eq>
-void RiccatiForwardSingle(const LqrProblemSingle<T>& prob,
-                          const LqrSolutionSingle<T>& sol) {
-    const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_h = has_eq ? prob.n_h : 0;
-    const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
-                 sz_xu = static_cast<size_t>(n_x) * n_u,
-                 sz_ux = static_cast<size_t>(n_u) * n_x,
-                 sz_hx = static_cast<size_t>(n_h) * n_x;
-
-    VecMap<T>(sol.dx, n_x).setZero();
-    for (int k = 0; k < horizon; ++k) {
-        VecMap<T> dxk(sol.dx + k * n_x, n_x), dxn(sol.dx + (k + 1) * n_x, n_x),
-            duk(sol.du + k * n_u, n_u);
-        duk = ConstVecMap<T>(sol.ku + k * n_u, n_u);
-        duk.noalias() += ConstMatMap<T>(sol.Ku + k * sz_ux, n_u, n_x) * dxk;
-        if constexpr (has_eq) {
-            VecMap<T> nk(sol.nu + k * n_h, n_h);
-            nk = ConstVecMap<T>(sol.knu + k * n_h, n_h);
-            nk.noalias() += ConstMatMap<T>(sol.Knu + k * sz_hx, n_h, n_x) * dxk;
-        }
-        dxn = ConstVecMap<T>(prob.b + k * n_x, n_x);
-        dxn.noalias() += ConstMatMap<T>(prob.A + k * sz_xx, n_x, n_x) * dxk;
-        dxn.noalias() += ConstMatMap<T>(prob.B + k * sz_xu, n_x, n_u) * duk;
-    }
-    for (int k = 0; k <= horizon; ++k) {
-        VecMap<T> muk(sol.mu + k * n_x, n_x);
-        muk = ConstVecMap<T>(sol.p + k * n_x, n_x);
-        muk.noalias() += ConstMatMap<T>(sol.P + k * sz_xx, n_x, n_x) *
-                         ConstVecMap<T>(sol.dx + k * n_x, n_x);
     }
 }
 

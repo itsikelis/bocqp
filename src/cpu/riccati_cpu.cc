@@ -9,23 +9,26 @@ namespace bsqp {
 namespace cpu {
 namespace {
 
-template <class T, bool has_eq>
-void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-         const LqrSolution<T>& sol) {
-    const int n_x = prob.n_x, n_u = prob.n_u,
-              n_ext = n_u + (has_eq ? prob.n_h : 0);
+template <class T>
+void RunBackward(const RiccatiBatch<T>& r) {
 #pragma omp parallel
     {
-        std::vector<unsigned char> slice(
-            RiccatiState<T>::Bytes(n_x, n_u, n_ext, has_eq));
-        const RiccatiState<T> state(slice.data(), n_x, n_u, n_ext);
-
 #pragma omp for schedule(static)
-        for (size_t i = 0; i < prob.n_batch; ++i) {
-            const LqrProblemSingle<T> prob_i = prob.AtBatchIdx(i);
-            const LqrSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
-            RiccatiBackwardSingle<T, has_eq>(params, prob_i, sol_i, state);
-            RiccatiForwardSingle<T, has_eq>(prob_i, sol_i);
+        for (size_t i = 0; i < r.n_batch; ++i) {
+            const RiccatiSingle<T> r_i = r.Item(i);
+            cpu::RiccatiBackwardItem<T>(r_i);
+        }
+    }
+}
+
+template <class T>
+void RunForward(const RiccatiBatch& r) {
+#pragma omp parallel
+    {
+#pragma omp for schedule(static)
+        for (size_t i = 0; i < r.n_batch; ++i) {
+            const RiccatiSingle<T> r_i = r.Item(i);
+            cpu::RiccatiForwardItem<T>(r_i);
         }
     }
 }
@@ -33,19 +36,20 @@ void Run(const LqrParameters<T>& params, const LqrProblem<T>& prob,
 }  // namespace
 }  // namespace cpu
 
-// n_h == 0: typical recursion, Cholesky on R'. n_h > 0: equality-constrained
-// recursion, LU on [R' D^T; D -eps I].
 template <class T>
-void Riccati(const LqrParameters<T>& params, const LqrProblem<T>& prob,
-             const LqrSolution<T>& sol) {
-    if (prob.n_h == 0) return cpu::Run<T, false>(params, prob, sol);
-    CheckEq(prob, sol);
-    cpu::Run<T, true>(params, prob, sol);
+void RiccatiBackwardBatch(const RiccatiBatch<T>& r) {
+    return cpu::RunBackward<T>(r);
 }
 
-#define BSQP_INST(T)                                                        \
-    template void Riccati<T>(const LqrParameters<T>&, const LqrProblem<T>&, \
-                             const LqrSolution<T>&);
+template <class T>
+void RiccatiForwardBatch(const RiccatiBatch<T>& r) {
+    return cpu::RunForward<T>(r);
+}
+
+#define BSQP_INST(T)                                                \
+    template void RiccatiBackwardBatch<T>(const Riccati<T, true>&); \
+    template void RiccatiForwardBatch<T>(const Riccati<T, true>&);
+
 BSQP_INST(float)
 BSQP_INST(double)
 #undef BSQP_INST

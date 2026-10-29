@@ -3,8 +3,12 @@
 
 #include <cstddef>
 
+#include "cpu/linalg.h"
+
 #ifdef BSQP_HAVE_CUDA
 #include <cuda_runtime_api.h>
+
+#include "cuda/linalg.cuh"
 #endif
 
 // Marks functions callable from both host and device code; empty when the
@@ -22,26 +26,25 @@ namespace bsqp {
 // k = 0..horizon, and stage k = horizon is the terminal stage (only Q, q are
 // used there).
 
-// is_batched = true : the arrays hold n_batch items (the public API).
-// is_batched = false: a single item, obtained with AtBatchIdx(); n_batch = 1
-// and the pointers address that item only.
-
 // ---- LQR, optionally with stage state-control equality constraints
-template <class T>
-struct LqrParameters {
+
+template <class T, bool batched = true>
+struct Riccati {
+    const size_t n_batch;
+    const size_t horizon;
+    const size_t n_x;
+    const size_t n_u;
+    const size_t n_h = 0;
+    size_t n_ext = 0;
+
+    // Parameters //
     // Tikhonov regularization on R'
     T gamma = T(0);
     // dual regularization of the extended KKT system (in the equality
     // constrained version)
     T eps = T(0);
-};
 
-template <class T, bool is_batched = true>
-struct LqrProblem {
-    size_t n_batch;
-    size_t horizon;
-    size_t n_x;
-    size_t n_u;
+    // Problem //
     // Dynamics
     const T* A;  // [n_batch, horizon, n_x, n_x]
     const T* B;  // [n_batch, horizon, n_x, n_u]
@@ -54,38 +57,11 @@ struct LqrProblem {
     const T* S;  // [n_batch, horizon, n_u, n_x]
     // Optional stage equalities C dx + D du + d = 0, only read when n_h > 0
     // (equality-constrained recursion); n_h = 0 and nullptrs when absent.
-    size_t n_h = 0;        // 0, or 1 <= n_h <= n_u
     const T* C = nullptr;  // [n_batch, horizon, n_h, n_x]
     const T* D = nullptr;  // [n_batch, horizon, n_h, n_u]
     const T* d = nullptr;  // [n_batch, horizon, n_h]
 
-    // View of batch item i.
-    BSQP_HD LqrProblem<T, false> AtBatchIdx(size_t i) const {
-        static_assert(is_batched, "AtBatchIdx on a single-item problem");
-        const size_t H = horizon, nx = n_x, nu = n_u, nh = n_h;
-        LqrProblem<T, false> s{};
-        s.n_batch = 1;
-        s.horizon = horizon;
-        s.n_x = n_x;
-        s.n_u = n_u;
-        s.A = A + i * H * nx * nx;
-        s.B = B + i * H * nx * nu;
-        s.b = b + i * H * nx;
-        s.Q = Q + i * (H + 1) * nx * nx;
-        s.q = q + i * (H + 1) * nx;
-        s.R = R + i * H * nu * nu;
-        s.r = r + i * H * nu;
-        s.S = S + i * H * nu * nx;
-        s.n_h = n_h;
-        s.C = C + i * H * nh * nx;
-        s.D = D + i * H * nh * nu;
-        s.d = d + i * H * nh;
-        return s;
-    }
-};
-
-template <class T, bool is_batched = true>
-struct LqrSolution {
+    // Solution
     T* dx;  // [n_batch, horizon+1, n_x]
     T* du;  // [n_batch, horizon, n_u]
     T* Ku;  // [n_batch, horizon, n_u, n_x]
@@ -99,13 +75,44 @@ struct LqrSolution {
     T* knu = nullptr;  // [n_batch, horizon, n_h]
     T* nu = nullptr;   // [n_batch, horizon, n_h]
 
-    // View of batch item i; the dimensions are taken from `prob`.
-    BSQP_HD LqrSolution<T, false> AtBatchIdx(const LqrProblem<T>& prob,
-                                                size_t i) const {
-        static_assert(is_batched, "AtBatchIdx on a single-item solution");
-        const size_t H = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-                     n_h = prob.n_h;
-        LqrSolution<T, false> s{};
+    // State
+    T *PA, *PB, *lin, *Rext;
+    T* W;   // [S_ext | r_ext] -> overwritten by [K_ext | k_ext]
+    T* Ws;  // copy of [S_ext | r_ext]
+    T* fac;
+    int* piv;
+
+    // View of batch item i.
+    BSQP_HD Riccati<T, false> Item(size_t i) const {
+        const size_t H = horizon;
+        const size_t nx = n_x;
+        const size_t nu = n_u;
+        const size_t nh = n_h;
+
+        Riccati<T, false> s{};
+
+        s.n_batch = 1;
+        s.horizon = horizon;
+        s.n_x = n_x;
+        s.n_u = n_u;
+        s.gamma = gamma;
+        s.eps = eps;
+
+        // Problem views
+        s.A = A + i * H * nx * nx;
+        s.B = B + i * H * nx * nu;
+        s.b = b + i * H * nx;
+        s.Q = Q + i * (H + 1) * nx * nx;
+        s.q = q + i * (H + 1) * nx;
+        s.R = R + i * H * nu * nu;
+        s.r = r + i * H * nu;
+        s.S = S + i * H * nu * nx;
+        s.n_h = n_h;
+        s.C = C + i * H * nh * nx;
+        s.D = D + i * H * nh * nu;
+        s.d = d + i * H * nh;
+
+        // Solution views
         s.dx = dx + i * (H + 1) * n_x;
         s.du = du + i * H * n_u;
         s.Ku = Ku + i * H * n_u * n_x;
@@ -116,37 +123,45 @@ struct LqrSolution {
         s.Knu = Knu + i * H * n_h * n_x;
         s.knu = knu + i * H * n_h;
         s.nu = nu + i * H * n_h;
-        return s;
+
+        // State views
+        s.PA = PA + i * nx * nx;
+        s.PB = PB + i * nx * nu;
+        s.lin = lin + i * nx;
+        s.W = W + i * ne * (nx + 1);
+        s.Ws = Ws + i * ne * (nx + 1);
+        s.fac = fac + i * H * ne * ne;
+        s.piv = piv + i * H * ne
     }
 };
 
-template <class T>
-using LqrProblemSingle = LqrProblem<T, false>;
-template <class T>
-using LqrSolutionSingle = LqrSolution<T, false>;
+using RiccatiBatch<T> = Riccati<T, true>;
+using RiccatiItem<T> = Riccati<T, false>;
 
-// Batched Riccati recursion (solver_math.tex, Sec. 3). The recursion is picked
-// from prob.n_h:
-//
-//  n_h == 0 : typical Riccati recursion, Cholesky on R'; the equality fields of
-//             LqrProblem / LqrSolution are ignored.
-//  n_h > 0  : recursion with stage equality constraints; solves the extended
-//             KKT system [R' D^T; D -eps I] with LU at every stage. Needs
-//             n_h <= n_u and non-null C, D, d, Knu, knu, nu (throws
-//             std::invalid_argument otherwise).
+void RiccatiBackwardBatch(const RiccatiBatch& r);
+void RiccatiForwardBatch(const RiccatiBatch& r);
 
-// Host pointers.
-template <class T>
-void Riccati(const LqrParameters<T>&, const LqrProblem<T>&,
-             const LqrSolution<T>&);
+namespace cpu {
+
+void RiccatiBackwardItem(const RiccatiBatch& r);
+void RiccatiForwardItem(const RiccatiBatch& r);
+void RiccatiBackwardLinearItem(const RiccatiBatch& r);
+
+}  // namespace cpu
 
 #ifdef BSQP_HAVE_CUDA
-// Device pointers, asynchronous on `stream` (nullptr = default stream). There
-// is no default argument, so a call without a stream never reaches this
-// overload by accident.
-template <class T>
-void Riccati(const LqrParameters<T>&, const LqrProblem<T>&,
-             const LqrSolution<T>&, cudaStream_t stream);
+
+BSQP_HD void RiccatiBackwardBatch(const RiccatiBatch& r, cudaStream_t stream);
+BSQP_HD void RiccatiForwardBatch(const RiccatiBatch& r, cudaStream_t stream);
+
+namespace cuda {
+
+void RiccatiBackwardItem(const RiccatiBatch& r);
+void RiccatiForwardItem(const RiccatiBatch& r);
+void RiccatiBackwardLinearItem(const RiccatiBatch& r);
+
+}  // namespace cuda
+
 #endif
 
 }  // namespace bsqp
