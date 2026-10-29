@@ -224,6 +224,9 @@ RiccatiBatch<T> MakeRiccatiCuda(size_t n_batch, size_t horizon, size_t n_x,
 template <class T>
 void FreeRiccatiCuda(RiccatiBatch<T>& r);
 
+// Block-cooperative device functions, only visible to nvcc: host compilers
+// see BSQP_HAVE_CUDA too (through the bsqp_cuda target) but not __device__.
+#ifdef __CUDACC__
 namespace cuda {
 
 template <class T>
@@ -234,8 +237,9 @@ template <class T>
 __device__ void RiccatiBackwardLinearItem(const RiccatiItem<T>& r);
 
 }  // namespace cuda
+#endif  // __CUDACC__
 
-#endif
+#endif  // BSQP_HAVE_CUDA
 
 }  // namespace bsqp
 
