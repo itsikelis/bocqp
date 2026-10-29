@@ -1,10 +1,7 @@
 #include <stdexcept>
 #include <type_traits>
-#include <vector>
 
 #include "bsqp/riccati.h"
-#include "common/checks.h"
-#include "common/riccati_state.h"
 #include "cpu/riccati_single.h"
 
 namespace bsqp {
@@ -35,6 +32,18 @@ void RunForward(const RiccatiBatch<T>& r) {
     }
 }
 
+template <class T>
+void RunBackwardLinear(const RiccatiBatch<T>& r) {
+#pragma omp parallel
+    {
+#pragma omp for schedule(static)
+        for (size_t i = 0; i < r.n_batch; ++i) {
+            const RiccatiItem<T> r_i = r.Item(i);
+            cpu::RiccatiBackwardLinearItem<T>(r_i);
+        }
+    }
+}
+
 }  // namespace
 }  // namespace cpu
 
@@ -46,6 +55,11 @@ void RiccatiBackwardBatch(const RiccatiBatch<T>& r) {
 template <class T>
 void RiccatiForwardBatch(const RiccatiBatch<T>& r) {
     return cpu::RunForward<T>(r);
+}
+
+template <class T>
+void RiccatiBackwardLinearBatch(const RiccatiBatch<T>& r) {
+    return cpu::RunBackwardLinear<T>(r);
 }
 
 template <class T>
@@ -84,6 +98,7 @@ void FreeRiccatiCpu(RiccatiBatch<T>& r) {
 #define BSQP_INST(T)                                                       \
     template void RiccatiBackwardBatch<T>(const RiccatiBatch<T>&);         \
     template void RiccatiForwardBatch<T>(const RiccatiBatch<T>&);          \
+    template void RiccatiBackwardLinearBatch<T>(const RiccatiBatch<T>&);   \
     template RiccatiBatch<T> MakeRiccatiCpu<T>(size_t, size_t, size_t,     \
                                                size_t, size_t);            \
     template void FreeRiccatiCpu<T>(RiccatiBatch<T>&);

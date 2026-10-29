@@ -71,11 +71,11 @@ struct Riccati {
     T* nu = nullptr;   // [n_batch, horizon, n_h]
 
     // State
-    T *PA, *PB, *lin, *Rext;
+    T *PA, *PB, *lin;
     T* W;   // [S_ext | r_ext] -> overwritten by [K_ext | k_ext]
     T* Ws;  // copy of [S_ext | r_ext]
-    T* fac;
-    int* piv;
+    T* fac;    // [n_batch, horizon, n_ext, n_ext] factor of R_ext per stage
+    int* piv;  // [n_batch, horizon, n_ext] LU pivots, used when n_h > 0
 
     // View of batch item i.
     BSQP_HD Riccati<T, false> Item(size_t i) const {
@@ -137,8 +137,7 @@ using RiccatiItem = Riccati<T, false>;
 
 // Calls f(field, n) for every array of a batched Riccati object, n being its
 // number of elements (0 for the equality fields when n_h == 0). The factories
-// use it to allocate and free all fields alike. Rext is left out: the
-// factories always keep the per-stage factors in fac / piv.
+// use it to allocate and free all fields alike.
 template <class T, class F>
 void ForEachRiccatiArray(RiccatiBatch<T>& r, F&& f) {
     const size_t N = r.n_batch, H = r.horizon, nx = r.n_x, nu = r.n_u,
@@ -180,6 +179,11 @@ template <class T>
 void RiccatiBackwardBatch(const RiccatiBatch<T>& r);
 template <class T>
 void RiccatiForwardBatch(const RiccatiBatch<T>& r);
+// Recomputes only the linear terms (p, ku, knu) after q, r, b or d changed,
+// reusing P, Ku, Knu and the stage factors of a previous RiccatiBackwardBatch
+// on the same Q, R, S, A, B, C, D, gamma, eps.
+template <class T>
+void RiccatiBackwardLinearBatch(const RiccatiBatch<T>& r);
 
 // Allocates (zero-initialized) every array of a Riccati object in host memory;
 // the user then fills the problem fields. n_h > 0 adds the stage equality
@@ -209,6 +213,8 @@ template <class T>
 void RiccatiBackwardBatch(const RiccatiBatch<T>& r, cudaStream_t stream);
 template <class T>
 void RiccatiForwardBatch(const RiccatiBatch<T>& r, cudaStream_t stream);
+template <class T>
+void RiccatiBackwardLinearBatch(const RiccatiBatch<T>& r, cudaStream_t stream);
 
 // As MakeRiccatiCpu / FreeRiccatiCpu, in device memory: the problem fields are
 // filled with cudaMemcpy.

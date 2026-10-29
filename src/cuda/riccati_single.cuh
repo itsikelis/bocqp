@@ -4,8 +4,7 @@
 // block-cooperative device functions: every thread of the block owning the item
 // calls them with identical arguments.
 //
-// The functions take single-item views, prob.AtBatchIdx(i) and
-// sol.AtBatchIdx(prob, i).
+// The functions take a single-item view, r.Item(i).
 //
 // has_eq = false : typical recursion, Cholesky on R'.
 // has_eq = true  : stage equality constraints C dx + D du + d = 0, LU on R_ext
@@ -16,7 +15,10 @@
 namespace bsqp {
 namespace cuda {
 
-__device__ void RiccatiBackwardItem(const RiccatiItem& r) {
+// Backward pass: Ku, ku, P, p (and Knu, knu); keeps the factor of R_ext of
+// stage k in r.fac (pivots in r.piv) for RiccatiBackwardLinearItem.
+template <class T>
+__device__ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
 
     const int tid = threadIdx.x, n_threads = blockDim.x;
@@ -50,9 +52,8 @@ __device__ void RiccatiBackwardItem(const RiccatiItem& r) {
         const T* Pn = r.P + (k + 1) * sz_xx;
         T* Pk = r.P + k * sz_xx;
         T* pk = r.p + k * n_x;
-        T* Rext = r.fac ? r.fac + k * sz_ee : r.Rext;
-        int* pv =
-            r.fac ? r.piv + static_cast<size_t>(k) * n_ext : r.piv;
+        T* Rext = r.fac + k * sz_ee;
+        int* pv = r.piv + static_cast<size_t>(k) * n_ext;
 
         la::Gemm<false, false>(n_x, n_x, n_x, Pn, n_x, Ak, n_x, PA, n_x, false);
         la::Gemm<false, false>(n_x, n_u, n_x, Pn, n_x, Bk, n_u, PB, n_u, false);
@@ -71,13 +72,13 @@ __device__ void RiccatiBackwardItem(const RiccatiItem& r) {
             T v;
             if (a < n_u && c < n_u)
                 v = r.R[k * sz_uu + a * n_u + c] +
-                    (a == c ? params.gamma : T(0));
+                    (a == c ? r.gamma : T(0));
             else if (a < n_u)
                 v = r.D[k * sz_hu + (c - n_u) * n_u + a];
             else if (c < n_u)
                 v = r.D[k * sz_hu + (a - n_u) * n_u + c];
             else
-                v = (a == c) ? -params.eps : T(0);
+                v = (a == c) ? -r.eps : T(0);
             Rext[idx] = v;
         }
         for (int idx = tid; idx < n_ext * n_cols; idx += n_threads) {
@@ -152,7 +153,8 @@ __device__ void RiccatiBackwardItem(const RiccatiItem& r) {
 
 // Forward pass from dx_0 = 0, then mu_k = P_k dx_k + p_k (and nu_k = Knu_k
 // dx_k + knu_k).
-__device__ void ForwardItem(const RiccatiItem& r) {
+template <class T>
+__device__ void RiccatiForwardItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
 
     const int tid = threadIdx.x, n_threads = blockDim.x;
@@ -199,12 +201,13 @@ __device__ void ForwardItem(const RiccatiItem& r) {
 }
 
 // Backward pass for the linear terms only (p, ku, knu), reusing P, Ku, Knu
-// and the per-stage factors stored in `r` (r.fac != nullptr) by a
-// previous RiccatiBackwardSingle with the same Q, R, S (only q, r changed).
+// and the per-stage factors stored in `r` by a
+// previous RiccatiBackwardItem with the same Q, R, S (only q, r changed).
 // Uses S_ext^T k_ext = K_ext^T r_ext (from S_ext = -R_ext K_ext, R_ext
 // symmetric):
 //   p_k = q_k + A^T lin + K_ext^T r_ext,  k_ext = -R_ext^{-1} r_ext.
-__device__ void BackwardLinearItem(const RiccatiItem& r) {
+template <class T>
+__device__ void RiccatiBackwardLinearItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
 
     const int tid = threadIdx.x, n_threads = blockDim.x;

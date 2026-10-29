@@ -3,8 +3,7 @@
 // Per-batch-item Riccati recursion (solver_math.tex, Sec. 3), Eigen version of
 // src/cuda/riccati_single.cuh. Each item is processed by a single thread.
 //
-// The functions take single-item views, prob.AtBatchIdx(i) and
-// sol.AtBatchIdx(prob, i).
+// The functions take a single-item view, r.Item(i).
 //
 // has_eq = false : typical recursion, Cholesky on R'.
 // has_eq = true  : stage equality constraints C dx + D du + d = 0, LU on R_ext
@@ -17,9 +16,10 @@
 namespace bsqp {
 namespace cpu {
 
-// Backward pass: Ku, ku, P, p (and Knu, knu); keeps the stage factors in
-// `r` when r.fac != nullptr.
-void RiccatiBackwardItem(const RiccatiBatch& r) {
+// Backward pass: Ku, ku, P, p (and Knu, knu); keeps the factor of R_ext of
+// stage k in r.fac (pivots in r.piv) for RiccatiBackwardLinearItem.
+template <class T>
+void RiccatiBackwardItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
 
     const int horizon = r.horizon;
@@ -51,8 +51,8 @@ void RiccatiBackwardItem(const RiccatiBatch& r) {
         ConstMatMap<T> Pn(r.P + (k + 1) * sz_xx, n_x, n_x);
         MatMap<T> Pk(r.P + k * sz_xx, n_x, n_x);
         VecMap<T> pk(r.p + k * n_x, n_x);
-        T* rext_k = r.fac ? r.fac + k * sz_ee : r.Rext;
-        int* pv = r.fac ? r.piv + static_cast<size_t>(k) * n_ext : r.piv;
+        T* rext_k = r.fac + k * sz_ee;
+        int* pv = r.piv + static_cast<size_t>(k) * n_ext;
         MatMap<T> Rext(rext_k, n_ext, n_ext);
 
         PA.noalias() = Pn * Ak;
@@ -70,7 +70,7 @@ void RiccatiBackwardItem(const RiccatiBatch& r) {
         // R_ext = [R' D^T; D -eps I], W = [S_ext | r_ext] = [S' r'; C d]
         auto Rp = Rext.topLeftCorner(n_u, n_u);
         Rp = ConstMatMap<T>(r.R + k * sz_uu, n_u, n_u);
-        Rp.diagonal().array() += params_.gamma;
+        Rp.diagonal().array() += r.gamma;
         Rp.noalias() += Bk.transpose() * PB;
         W.topLeftCorner(n_u, n_x) = ConstMatMap<T>(r.S + k * sz_ux, n_u, n_x);
         W.topLeftCorner(n_u, n_x).noalias() += Bk.transpose() * PA;
@@ -82,7 +82,7 @@ void RiccatiBackwardItem(const RiccatiBatch& r) {
             Rext.bottomLeftCorner(n_h, n_u) = Dk;
             Rext.bottomRightCorner(n_h, n_h).setZero();
             Rext.bottomRightCorner(n_h, n_h).diagonal().setConstant(
-                -params_.eps);
+                -r.eps);
             W.bottomLeftCorner(n_h, n_x) =
                 ConstMatMap<T>(r.C + k * sz_hx, n_h, n_x);
             W.col(n_x).tail(n_h) = ConstVecMap<T>(r.d + k * n_h, n_h);
@@ -119,7 +119,8 @@ void RiccatiBackwardItem(const RiccatiBatch& r) {
 
 // Forward pass from dx_0 = 0, then mu_k = P_k dx_k + p_k (and nu_k = Knu_k
 // dx_k + knu_k).
-void RiccatiForwardItem(const RiccatiBatch& r) {
+template <class T>
+void RiccatiForwardItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
 
     const int horizon = r.horizon;
@@ -156,11 +157,12 @@ void RiccatiForwardItem(const RiccatiBatch& r) {
 }
 
 // Backward pass for the linear terms only (p, ku, knu), reusing P, Ku, Knu
-// and the per-stage factors stored in `r` (r.fac != nullptr) by a
-// previous RiccatiBackwardSingle with the same Q, R, S (only q, r changed).
+// and the per-stage factors stored in `r` by a
+// previous RiccatiBackwardItem with the same Q, R, S (only q, r changed).
 // Uses S_ext^T k_ext = K_ext^T r_ext (from S_ext = -R_ext K_ext, R_ext
 // symmetric).
-void BackwardLinearItem(const RiccatiBatch& r) {
+template <class T>
+void RiccatiBackwardLinearItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
 
     const int horizon = r.horizon;

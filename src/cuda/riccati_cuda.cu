@@ -3,8 +3,6 @@
 #include <type_traits>
 
 #include "bsqp/riccati.h"
-#include "common/checks.h"
-#include "common/riccati_state.h"
 #include "cuda/launch.cuh"
 #include "cuda/riccati_single.cuh"
 
@@ -15,15 +13,22 @@ namespace {
 template <class T>
 __global__ void BackwardKernel(RiccatiBatch<T> r) {
     const size_t i = blockIdx.x;
-    const RiccatiItem<T> r_i = r.(i);
+    const RiccatiItem<T> r_i = r.Item(i);
     RiccatiBackwardItem<T>(r_i);
 }
 
 template <class T>
 __global__ void ForwardKernel(RiccatiBatch<T> r) {
     const size_t i = blockIdx.x;
-    const RiccatiItem<T> r_i = r.(i);
-    ForwardItem<T>(r_i);
+    const RiccatiItem<T> r_i = r.Item(i);
+    RiccatiForwardItem<T>(r_i);
+}
+
+template <class T>
+__global__ void BackwardLinearKernel(RiccatiBatch<T> r) {
+    const size_t i = blockIdx.x;
+    const RiccatiItem<T> r_i = r.Item(i);
+    RiccatiBackwardLinearItem<T>(r_i);
 }
 
 template <class T>
@@ -40,6 +45,19 @@ void RunForward(const RiccatiBatch<T>& r, cudaStream_t stream) {
                   "riccati kernel launch", params, prob, sol);
 }
 
+// One block per batch item; no scratch, the state lives in `r`.
+template <class T>
+void RunBackwardLinear(const RiccatiBatch<T>& r, cudaStream_t stream) {
+    int dev = 0;
+    CudaCheck(cudaGetDevice(&dev), "cudaGetDevice");
+    const int n_dim = static_cast<int>(std::max(r.n_x, r.n_u + r.n_h));
+    const int n_threads = ThreadsPerItem(BackwardLinearKernel<T>,
+                                         static_cast<int>(r.n_batch), n_dim,
+                                         0, dev);
+    BackwardLinearKernel<T><<<r.n_batch, n_threads, 0, stream>>>(r);
+    CudaCheck(cudaGetLastError(), "riccati backward linear kernel launch");
+}
+
 }  // namespace
 }  // namespace cuda
 
@@ -53,6 +71,11 @@ template <class T>
 void RiccatiForwardBatch(const RiccatiBatch<T>& r, cudaStream_t stream) {
     // CheckEq(prob, sol);
     return cuda::RunForward<T>(r, stream)
+}
+
+template <class T>
+void RiccatiBackwardLinearBatch(const RiccatiBatch<T>& r, cudaStream_t stream) {
+    return cuda::RunBackwardLinear<T>(r, stream);
 }
 
 template <class T>
@@ -95,6 +118,8 @@ void FreeRiccatiCuda(RiccatiBatch<T>& r) {
 #define BSQP_INST(T)                                                        \
     template void Riccati<T>(const LqrParameters<T>&, const LqrProblem<T>&, \
                              const LqrSolution<T>&, cudaStream_t);          \
+    template void RiccatiBackwardLinearBatch<T>(const RiccatiBatch<T>&,     \
+                                                cudaStream_t);              \
     template RiccatiBatch<T> MakeRiccatiCuda<T>(size_t, size_t, size_t,     \
                                                 size_t, size_t);            \
     template void FreeRiccatiCuda<T>(RiccatiBatch<T>&);
