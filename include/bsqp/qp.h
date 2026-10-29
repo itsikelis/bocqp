@@ -24,10 +24,20 @@ enum class QpStatus : int32_t {
 // (p, ku) with the stored stage factors.
 enum class LqrMode : int { kFull = 0, kCached = 1 };
 
+// Regularization of the inner LQR solves, copied into the Riccati object.
+template <class T>
+struct LqrRegularization {
+    // Tikhonov regularization on R'
+    T gamma = T(0);
+    // dual regularization of the extended KKT system (in the equality
+    // constrained version)
+    T eps = T(0);
+};
+
 // Parameters common to every QP method.
 template <class T>
 struct QpParameters {
-    LqrParameters<T> lqr;  // regularization of the inner LQR solves
+    LqrRegularization<T> lqr;  // regularization of the inner LQR solves
     LqrMode lqr_mode = LqrMode::kCached;
     T eps_abs = T(1e-4), eps_rel = T(1e-4);  // stopping tolerances
     int max_iter = 4000;
@@ -35,7 +45,7 @@ struct QpParameters {
                              // reported active
 };
 
-// LQR with optional stage equalities (same fields as LqrProblem) and the stage
+// LQR with optional stage equalities (same fields as Riccati) and the stage
 // inequalities lb_k <= M_k dx_k + N_k du_k + n_k <= ub_k. The terminal stage
 // (k = horizon) has no control, so only M is used there. Infinite bounds are
 // allowed.
@@ -46,28 +56,28 @@ struct QpProblem {
     size_t n_x;
     size_t n_u;
     // Dynamics
-    const T* A;  // [n_batch, horizon, n_x, n_x]
-    const T* B;  // [n_batch, horizon, n_x, n_u]
-    const T* b;  // [n_batch, horizon, n_x]
+    T* A;  // [n_batch, horizon, n_x, n_x]
+    T* B;  // [n_batch, horizon, n_x, n_u]
+    T* b;  // [n_batch, horizon, n_x]
     // Cost
-    const T* Q;  // [n_batch, horizon+1, n_x, n_x]
-    const T* q;  // [n_batch, horizon+1, n_x]
-    const T* R;  // [n_batch, horizon, n_u, n_u]
-    const T* r;  // [n_batch, horizon, n_u]
-    const T* S;  // [n_batch, horizon, n_u, n_x]
+    T* Q;  // [n_batch, horizon+1, n_x, n_x]
+    T* q;  // [n_batch, horizon+1, n_x]
+    T* R;  // [n_batch, horizon, n_u, n_u]
+    T* r;  // [n_batch, horizon, n_u]
+    T* S;  // [n_batch, horizon, n_u, n_x]
     // Optional stage equalities C dx + D du + d = 0, only read when n_h > 0;
     // n_h = 0 and nullptrs when absent.
-    size_t n_h = 0;        // 0, or 1 <= n_h <= n_u
-    const T* C = nullptr;  // [n_batch, horizon, n_h, n_x]
-    const T* D = nullptr;  // [n_batch, horizon, n_h, n_u]
-    const T* d = nullptr;  // [n_batch, horizon, n_h]
+    size_t n_h = 0;  // 0, or 1 <= n_h <= n_u
+    T* C = nullptr;  // [n_batch, horizon, n_h, n_x]
+    T* D = nullptr;  // [n_batch, horizon, n_h, n_u]
+    T* d = nullptr;  // [n_batch, horizon, n_h]
     // Stage inequalities
-    size_t n_c;   // rows per stage (may be 0)
-    const T* M;   // [n_batch, horizon+1, n_c, n_x]
-    const T* N;   // [n_batch, horizon, n_c, n_u]
-    const T* n;   // [n_batch, horizon+1, n_c]
-    const T* lb;  // [n_batch, horizon+1, n_c]
-    const T* ub;  // [n_batch, horizon+1, n_c]
+    size_t n_c;  // rows per stage (may be 0)
+    T* M;        // [n_batch, horizon+1, n_c, n_x]
+    T* N;        // [n_batch, horizon, n_c, n_u]
+    T* n;        // [n_batch, horizon+1, n_c]
+    T* lb;       // [n_batch, horizon+1, n_c]
+    T* ub;       // [n_batch, horizon+1, n_c]
 
     // View of batch item i.
     BSQP_HD QpProblem<T, false> AtBatchIdx(size_t i) const {

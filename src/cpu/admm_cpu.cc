@@ -112,44 +112,44 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
     const int n_h = has_eq ? prob.n_h : 0;
     const size_t nb = prob.n_batch, H = prob.horizon, n_x = prob.n_x,
                  n_u = prob.n_u, n_c = prob.n_c;
-    // Batch-level augmented cost, indexed by AtBatchIdx on MakeAugProblem().
+    const size_t n_ext = n_u + n_h;
+    // Batch-level augmented cost, the problem of the inner LQR.
     std::vector<T> Qc(nb * (H + 1) * n_x * n_x), qc(nb * (H + 1) * n_x),
         Rc(nb * H * n_u * n_u), rc(nb * H * n_u), Sc(nb * H * n_u * n_x);
     const AugBuffers<T> aug_all{Qc.data(), qc.data(), Rc.data(), rc.data(),
                                 Sc.data()};
-    const LqrProblem<T> aug_prob = MakeAugProblem(prob, aug_all);
 
-    // Inner LQR outputs that are not part of the QP solution; Ku, P are read
-    // back by RiccatiLinearBackwardSingle.
+    // Inner LQR outputs that are not part of the QP solution (Ku, P are read
+    // back by RiccatiBackwardLinearItem) and the batch-sized Riccati state.
+    std::vector<T> Ku(nb * H * n_u * n_x), ku(nb * H * n_u),
+        P(nb * (H + 1) * n_x * n_x), p(nb * (H + 1) * n_x),
+        Knu(nb * H * n_h * n_x), knu(nb * H * n_h);
+    std::vector<T> PA(nb * n_x * n_x), PB(nb * n_x * n_u), lin(nb * n_x),
+        W(nb * n_ext * (n_x + 1)), Ws(nb * n_ext * (n_x + 1)),
+        fac(nb * H * n_ext * n_ext);
+    std::vector<int> piv(nb * H * n_ext);
 
-    std::vector<T> Ku(nb * H * n_u * n_x);
-    std::vector<T> ku(nb * H * n_u);
-    std::vector<T> P(nb * (H + 1) * n_x * n_x);
-    std::vector<T> p(nb * (H + 1) * n_x);
-    std::vector<T> Knu(nb * H * n_h * n_x);
-    std::vector<T> knu(nb * H * n_h);
-
-    // Temporary buffer to generate const lqr_sol
-    LqrSolution<T> lqr_buf{};
-
+    RiccatiBatch<T> lqr_buf{};
+    lqr_buf.gamma = params.lqr.gamma;
+    lqr_buf.eps = params.lqr.eps;
     lqr_buf.Ku = Ku.data();
     lqr_buf.ku = ku.data();
     lqr_buf.P = P.data();
     lqr_buf.p = p.data();
     lqr_buf.Knu = Knu.data();
     lqr_buf.knu = knu.data();
-
-    const LqrSolution<T> lqr_sol = MakeLqrSolution(sol, lqr_buf);
+    lqr_buf.PA = PA.data();
+    lqr_buf.PB = PB.data();
+    lqr_buf.lin = lin.data();
+    lqr_buf.W = W.data();
+    lqr_buf.Ws = Ws.data();
+    lqr_buf.fac = fac.data();
+    lqr_buf.piv = piv.data();
+    const RiccatiBatch<T> lqr =
+        MakeLqrSolution(sol, MakeAugProblem(prob, aug_all, lqr_buf));
 
 #pragma omp parallel
     {
-        const int n_ext = static_cast<int>(n_u) + n_h;
-        std::vector<unsigned char> riccati_slice(
-            RiccatiState<T>::Bytes(n_x, n_u, n_ext, false));
-        std::vector<T> riccati_fac(H * n_ext * n_ext);
-        std::vector<int> riccati_piv(H * n_ext);
-        const RiccatiState<T> state(riccati_slice.data(), n_x, n_u, n_ext,
-                                    riccati_fac.data(), riccati_piv.data());
         std::vector<T> dx_prev((H + 1) * n_x), du_prev(H * n_u),
             mu_prev((H + 1) * n_x), nu_prev(H * n_h), z_prev((H + 1) * n_c),
             tmp((H + 1) * n_c);
@@ -160,8 +160,7 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
 
             const QpProblemSingle<T> prob_i = prob.AtBatchIdx(i);
             const AdmmSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
-            const LqrProblemSingle<T> aug_i = aug_prob.AtBatchIdx(i);
-            const LqrSolutionSingle<T> lqr_i = lqr_sol.AtBatchIdx(aug_prob, i);
+            const RiccatiItem<T> lqr_i = lqr.Item(i);
             const AugBuffers<T> aug = aug_all.AtBatchIdx(prob, i);
 
             T* z = sol_i.z;
@@ -194,12 +193,11 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
                               du_prev.data(), aug);
 
                 if (rho_changed || params.lqr_mode == LqrMode::kFull)
-                    RiccatiBackwardSingle<T, has_eq>(params.lqr, aug_i, lqr_i,
-                                                     state);
+                    RiccatiBackwardItem<T>(lqr_i);
                 else
-                    RiccatiLinearBackwardSingle<T, has_eq>(aug_i, lqr_i, state);
+                    RiccatiBackwardLinearItem<T>(lqr_i);
                 rho_changed = false;
-                RiccatiForwardSingle<T, has_eq>(aug_i, lqr_i);
+                RiccatiForwardItem<T>(lqr_i);
 
                 ConstraintEval(prob_i, sol_i.dx, sol_i.du, tmp.data());
                 AdmmProjectUpdate<T, has_eq>(prob_i, sol_i, params,

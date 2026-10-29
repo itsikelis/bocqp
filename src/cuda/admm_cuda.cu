@@ -16,11 +16,10 @@ namespace {
 // Batch-level global workspace (all arrays batch-major).
 template <class T>
 struct AdmmWorkspace {
-    AugBuffers<T> aug;   // Q_c, q_c, R_c, r_c, S_c
-    LqrSolution<T> lqr;  // Ku, ku, P, p, Knu, knu of the inner LQR (dx, du,
-                         // mu, nu are those of the QP solution)
-    T* fac;    // [n_batch, horizon, n_ext, n_ext] stage factors of R' / R_ext
-    int* piv;  // [n_batch, horizon, n_ext]
+    AugBuffers<T> aug;    // Q_c, q_c, R_c, r_c, S_c
+    RiccatiBatch<T> lqr;  // Ku, ku, P, p, Knu, knu and the batch-sized state
+                          // of the inner LQR (its problem and dx, du, mu, nu
+                          // are set by MakeAugProblem / MakeLqrSolution)
     T *dx_prev, *du_prev, *mu_prev,
         *nu_prev;     // relaxed iterates of the previous iteration
     T *z_prev, *tmp;  // [n_batch, horizon+1, n_c]
@@ -53,8 +52,13 @@ size_t AdmmWorkspaceLayout(const QpProblem<T>& prob, int n_h,
     w.lqr.p = alloc_t(nb * (H + 1) * n_x);
     w.lqr.Knu = alloc_t(nb * H * n_h * n_x);
     w.lqr.knu = alloc_t(nb * H * n_h);
-    w.fac = alloc_t(nb * H * n_ext * n_ext);
-    w.piv = reinterpret_cast<int*>(take(nb * H * n_ext, sizeof(int)));
+    w.lqr.PA = alloc_t(nb * n_x * n_x);
+    w.lqr.PB = alloc_t(nb * n_x * n_u);
+    w.lqr.lin = alloc_t(nb * n_x);
+    w.lqr.W = alloc_t(nb * n_ext * (n_x + 1));
+    w.lqr.Ws = alloc_t(nb * n_ext * (n_x + 1));
+    w.lqr.fac = alloc_t(nb * H * n_ext * n_ext);
+    w.lqr.piv = reinterpret_cast<int*>(take(nb * H * n_ext, sizeof(int)));
     w.dx_prev = alloc_t(nb * (H + 1) * n_x);
     w.du_prev = alloc_t(nb * H * n_u);
     w.mu_prev = alloc_t(nb * (H + 1) * n_x);
@@ -171,19 +175,15 @@ __device__ void AdmmFinalize(const QpProblemSingle<T>& prob, int n_rows,
 // synchronisation.
 template <class T, bool has_eq>
 __global__ void AdmmKernel(AdmmParameters<T> params, AdmmProblem<T> prob,
-                           AdmmSolution<T> sol, AdmmWorkspace<T> ws,
-                           unsigned char* gscratch, size_t item_bytes) {
+                           AdmmSolution<T> sol, AdmmWorkspace<T> ws) {
     const size_t i = blockIdx.x;
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_rows = (horizon + 1) * prob.n_c, n_h = has_eq ? prob.n_h : 0,
-              n_ext = n_u + n_h;
+              n_rows = (horizon + 1) * prob.n_c, n_h = has_eq ? prob.n_h : 0;
 
     const QpProblemSingle<T> prob_i = prob.AtBatchIdx(i);
     const AdmmSolutionSingle<T> sol_i = sol.AtBatchIdx(prob, i);
-    const LqrProblem<T> aug_prob = MakeAugProblem(prob, ws.aug);
-    const LqrProblemSingle<T> aug_i = aug_prob.AtBatchIdx(i);
-    const LqrSolutionSingle<T> lqr_i =
-        MakeLqrSolution(sol, ws.lqr).AtBatchIdx(aug_prob, i);
+    const RiccatiItem<T> lqr_i =
+        MakeLqrSolution(sol, MakeAugProblem(prob, ws.aug, ws.lqr)).Item(i);
     const AugBuffers<T> aug = ws.aug.AtBatchIdx(prob, i);
 
     T* z = sol_i.z;
@@ -195,10 +195,6 @@ __global__ void AdmmKernel(AdmmParameters<T> params, AdmmProblem<T> prob,
     T* du_prev = ws.du_prev + i * horizon * n_u;
     T* mu_prev = ws.mu_prev + i * (horizon + 1) * n_x;
     T* nu_prev = ws.nu_prev + i * horizon * n_h;
-    T* fac = ws.fac + i * horizon * n_ext * n_ext;
-    int* piv = ws.piv + i * horizon * n_ext;
-    const RiccatiState<T> state(BlockScratch(gscratch, item_bytes), n_x, n_u,
-                                n_ext, fac, piv);
 
     for (int idx = threadIdx.x; idx < (horizon + 1) * n_x; idx += blockDim.x)
         dx_prev[idx] = sol_i.dx[idx];
@@ -228,11 +224,11 @@ __global__ void AdmmKernel(AdmmParameters<T> params, AdmmProblem<T> prob,
 
         // 3: inner LQR
         if (rho_changed || params.lqr_mode == LqrMode::kFull)
-            RiccatiBackwardSingle<T, has_eq>(params.lqr, aug_i, lqr_i, state);
+            RiccatiBackwardItem<T>(lqr_i);
         else
-            RiccatiLinearBackwardSingle<T, has_eq>(aug_i, lqr_i, state);
+            RiccatiBackwardLinearItem<T>(lqr_i);
         rho_changed = false;
-        RiccatiForwardSingle<T, has_eq>(aug_i, lqr_i);
+        RiccatiForwardItem<T>(lqr_i);
 
         // 4-5
         ConstraintEval(prob_i, sol_i.dx, sol_i.du, tmp);
@@ -290,14 +286,22 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
         "cudaMallocAsync admm workspace");
     AdmmWorkspace<T> ws;
     AdmmWorkspaceLayout<T>(prob, n_h, base, &ws);
+    ws.lqr.gamma = params.lqr.gamma;
+    ws.lqr.eps = params.lqr.eps;
 
-    const size_t scratch_bytes =
-        RiccatiState<T>::Bytes(prob.n_x, prob.n_u, n_ext, false);
+    // One block per batch item; the Riccati state lives in the workspace, so
+    // there is no per-block scratch.
     const int n_dim = std::max(
         {static_cast<int>(prob.n_x), n_ext, static_cast<int>(prob.n_c)});
     try {
-        LaunchPerItem(AdmmKernel<T, has_eq>, prob.n_batch, scratch_bytes, n_dim,
-                      stream, "admm kernel launch", params, prob, sol, ws);
+        int dev = 0;
+        CudaCheck(cudaGetDevice(&dev), "cudaGetDevice");
+        const int n_threads =
+            ThreadsPerItem(AdmmKernel<T, has_eq>,
+                           static_cast<int>(prob.n_batch), n_dim, 0, dev);
+        AdmmKernel<T, has_eq>
+            <<<prob.n_batch, n_threads, 0, stream>>>(params, prob, sol, ws);
+        CudaCheck(cudaGetLastError(), "admm kernel launch");
     } catch (...) {
         cudaFreeAsync(base, stream);
         throw;

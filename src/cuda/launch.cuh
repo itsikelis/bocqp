@@ -1,14 +1,12 @@
 #ifndef SRC_CUDA_LAUNCH_CUH_
 #define SRC_CUDA_LAUNCH_CUH_
-// Launch helper for the one-block-per-batch-item kernels, and the device-side
-// access to the per-block scratch it sets up.
+// Error checking and block-size selection for the one-block-per-batch-item
+// kernels.
 #include <algorithm>
 #include <stdexcept>
 #include <string>
 
 #include <cuda_runtime.h>
-
-#include "common/math_util.h"
 
 namespace bsqp {
 namespace cuda {
@@ -49,58 +47,6 @@ int ThreadsPerItem(Kernel kernel, int n_batch, int n_dim, size_t smem,
         }
     }
     return fit > 0 ? fit : busiest;
-}
-
-// Launches `kernel<<<n_batch, ...>>>(args..., gscratch, item_bytes)`. Each
-// block gets `item_bytes` of scratch: in shared memory when it fits (opting in
-// above 48 KiB), otherwise in a stream-ordered global allocation (gscratch !=
-// nullptr, item i at gscratch + i*item_bytes). The block size is set by
-// ThreadsPerItem.
-template <class... KArgs, class... Args>
-void LaunchPerItem(void (*kernel)(KArgs...), int n_batch, size_t item_bytes,
-                   int n_dim, cudaStream_t stream, const char* what,
-                   const Args&... args) {
-    item_bytes = Align16(item_bytes);
-    int dev = 0, optin = 0;
-    CudaCheck(cudaGetDevice(&dev), "cudaGetDevice");
-    CudaCheck(cudaDeviceGetAttribute(
-                  &optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev),
-              "cudaDeviceGetAttribute");
-
-    size_t smem = 0;
-    bool global_scratch = false;
-    if (item_bytes <= 48 * 1024) {
-        smem = item_bytes;
-    } else if (item_bytes <= static_cast<size_t>(optin)) {
-        CudaCheck(cudaFuncSetAttribute(
-                      kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                      static_cast<int>(item_bytes)),
-                  "cudaFuncSetAttribute");
-        smem = item_bytes;
-    } else {
-        global_scratch = true;
-    }
-    const int n_threads = ThreadsPerItem(kernel, n_batch, n_dim, smem, dev);
-
-    unsigned char* gscratch = nullptr;
-    if (global_scratch) {
-        CudaCheck(
-            cudaMallocAsync(reinterpret_cast<void**>(&gscratch),
-                            static_cast<size_t>(n_batch) * item_bytes, stream),
-            "cudaMallocAsync scratch");
-    }
-    kernel<<<n_batch, n_threads, smem, stream>>>(args..., gscratch, item_bytes);
-    const cudaError_t e = cudaGetLastError();
-    if (gscratch) cudaFreeAsync(gscratch, stream);
-    CudaCheck(e, what);
-}
-
-// This block's scratch slice of `item_bytes`, as laid out by LaunchPerItem:
-// dynamic shared memory, or the block's part of `gscratch` when that is set.
-__device__ inline void* BlockScratch(unsigned char* gscratch,
-                                     size_t item_bytes) {
-    extern __shared__ __align__(16) unsigned char smem_raw[];
-    return gscratch ? gscratch + blockIdx.x * item_bytes : smem_raw;
 }
 
 }  // namespace cuda

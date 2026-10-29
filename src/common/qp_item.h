@@ -23,41 +23,41 @@ struct AugBuffers {
     }
 };
 
-// Inner LQR of the QP: the dynamics and equalities of `prob` with the
-// (batch-level) augmented cost.
+// Problem of the inner LQR: `lqr` with the dimensions, dynamics and equalities
+// of `prob` and the (batch-level) augmented cost.
 template <class T>
-BSQP_HD LqrProblem<T> MakeAugProblem(const QpProblem<T>& prob,
-                                     const AugBuffers<T>& aug) {
-    LqrProblem<T> a{};
-    a.n_batch = prob.n_batch;
-    a.horizon = prob.horizon;
-    a.n_x = prob.n_x;
-    a.n_u = prob.n_u;
-    a.A = prob.A;
-    a.B = prob.B;
-    a.b = prob.b;
-    a.Q = aug.Qc;
-    a.q = aug.qc;
-    a.R = aug.Rc;
-    a.r = aug.rc;
-    a.S = aug.Sc;
-    a.n_h = prob.n_h;
-    a.C = prob.C;
-    a.D = prob.D;
-    a.d = prob.d;
-    return a;
+BSQP_HD RiccatiBatch<T> MakeAugProblem(const QpProblem<T>& prob,
+                                       const AugBuffers<T>& aug,
+                                       RiccatiBatch<T> lqr) {
+    lqr.n_batch = prob.n_batch;
+    lqr.horizon = prob.horizon;
+    lqr.n_x = prob.n_x;
+    lqr.n_u = prob.n_u;
+    lqr.A = prob.A;
+    lqr.B = prob.B;
+    lqr.b = prob.b;
+    lqr.Q = aug.Qc;
+    lqr.q = aug.qc;
+    lqr.R = aug.Rc;
+    lqr.r = aug.rc;
+    lqr.S = aug.Sc;
+    lqr.n_h = prob.n_h;
+    lqr.C = prob.C;
+    lqr.D = prob.D;
+    lqr.d = prob.d;
+    return lqr;
 }
 
-// Solution of the inner LQR: dx, du, mu, nu are those of the QP solution, the
-// rest (Ku, ku, P, p, Knu, knu) is taken from `buf`.
+// Solution of the inner LQR: `lqr` with dx, du, mu, nu those of the QP
+// solution; the rest (Ku, ku, P, p, Knu, knu and the state) stays in `lqr`.
 template <class T>
-BSQP_HD LqrSolution<T> MakeLqrSolution(const QpSolution<T>& sol,
-                                       LqrSolution<T> buf) {
-    buf.dx = sol.dx;
-    buf.du = sol.du;
-    buf.mu = sol.mu;
-    buf.nu = sol.nu;
-    return buf;
+BSQP_HD RiccatiBatch<T> MakeLqrSolution(const QpSolution<T>& sol,
+                                        RiccatiBatch<T> lqr) {
+    lqr.dx = sol.dx;
+    lqr.du = sol.du;
+    lqr.mu = sol.mu;
+    lqr.nu = sol.nu;
+    return lqr;
 }
 
 // Result of QpStationarity (both backends).
