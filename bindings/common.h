@@ -59,7 +59,7 @@ inline nb::ndarray<> AnyArray(nb::handle obj, const char* name) {
 
 // Pointer to the data of attribute `name` of `obj`, after checking that it is
 // a C-contiguous array with element type U on Device and the given shape.
-// The array stays alive through `obj`. U is const for inputs.
+// The array stays alive through `obj`.
 template <class U, class Device>
 U* Field(nb::handle obj, const char* name,
          std::initializer_list<size_t> shape) {
@@ -90,9 +90,9 @@ U* Field(nb::handle obj, const char* name,
 }
 
 template <class T, class Device>
-const T* Input(nb::handle obj, const char* name,
-               std::initializer_list<size_t> shape) {
-    return Field<const T, Device>(obj, name, shape);
+T* Input(nb::handle obj, const char* name,
+         std::initializer_list<size_t> shape) {
+    return Field<T, Device>(obj, name, shape);
 }
 
 template <class U, class Device>
@@ -151,15 +151,15 @@ T Number(nb::handle obj, const char* name) {
 }
 
 template <class T>
-LqrParameters<T> ReadLqrParameters(nb::handle obj) {
-    LqrParameters<T> p{};
+LqrRegularization<T> ReadLqrParameters(nb::handle obj) {
+    LqrRegularization<T> p{};
     p.gamma = Number<T>(obj, "gamma");
     p.eps = Number<T>(obj, "eps");
     return p;
 }
 
-// Dynamics, cost and (with has_eq) stage equalities. Problem is LqrProblem<T>
-// or QpProblem<T>.
+// Dynamics, cost and (with has_eq) stage equalities. Problem is
+// RiccatiBatch<T> or QpProblem<T>.
 template <class T, class Device, class Problem>
 void FillLqrProblem(nb::handle obj, const Dims& d, bool has_eq, Problem& p) {
     const size_t batch = d.n_batch, H = d.horizon, nx = d.n_x, nu = d.n_u;

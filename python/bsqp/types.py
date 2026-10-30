@@ -49,7 +49,7 @@ class RhoStrategy(enum.IntEnum):
 
 @dataclasses.dataclass(kw_only=True)
 class LqrParameters:
-    """Regularization of the Riccati recursion (bsqp::LqrParameters).
+    """Regularization of the Riccati recursion (bsqp::LqrRegularization).
 
     Attributes:
         gamma: Tikhonov regularization on R'.
@@ -63,7 +63,7 @@ class LqrParameters:
 
 @dataclasses.dataclass(kw_only=True, eq=False)
 class LqrProblem:
-    """Batched LQR, optionally with stage equalities (bsqp::LqrProblem).
+    """Batched LQR, optionally with stage equalities (bsqp::Riccati).
 
     Attributes:
         A: Dynamics state matrices, [n_batch, H, n_x, n_x].
@@ -135,7 +135,7 @@ class LqrProblem:
 
 @dataclasses.dataclass(kw_only=True, eq=False)
 class LqrSolution:
-    """Output of the Riccati recursion (bsqp::LqrSolution).
+    """Output of the Riccati recursion (bsqp::Riccati).
 
     Attributes:
         dx: States, [n_batch, H+1, n_x].

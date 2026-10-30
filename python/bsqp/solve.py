@@ -17,12 +17,54 @@ from .types import QpProblem
 _FLOAT_DTYPES = (torch.float32, torch.float64)
 
 
+@dataclasses.dataclass(kw_only=True, eq=False)
+class _RiccatiState:
+    """Working memory of the Riccati recursion (state fields of bsqp::Riccati).
+
+    Attributes:
+        PA: P A of the current stage, [n_batch, n_x, n_x].
+        PB: P B of the current stage, [n_batch, n_x, n_u].
+        lin: Linear term of the current stage, [n_batch, n_x].
+        W: [S_ext | r_ext], [n_batch, n_ext, n_x + 1], n_ext = n_u + n_h.
+        Ws: Copy of W, [n_batch, n_ext, n_x + 1].
+        fac: Factor of R_ext per stage, [n_batch, H, n_ext, n_ext].
+        piv: LU pivots (int32), [n_batch, H, n_ext].
+    """
+
+    PA: torch.Tensor
+    PB: torch.Tensor
+    lin: torch.Tensor
+    W: torch.Tensor
+    Ws: torch.Tensor
+    fac: torch.Tensor
+    piv: torch.Tensor
+
+    @classmethod
+    def empty(cls, problem: LqrProblem) -> _RiccatiState:
+        """Uninitialized buffers matching `problem`."""
+        nb, H, nx = problem.n_batch, problem.horizon, problem.n_x
+        nu, ne = problem.n_u, problem.n_u + problem.n_h
+
+        def new(*shape):
+            return problem.A.new_empty(shape)
+
+        return cls(
+            PA=new(nb, nx, nx),
+            PB=new(nb, nx, nu),
+            lin=new(nb, nx),
+            W=new(nb, ne, nx + 1),
+            Ws=new(nb, ne, nx + 1),
+            fac=new(nb, H, ne, ne),
+            piv=problem.A.new_empty((nb, H, ne), dtype=torch.int32),
+        )
+
+
 def riccati(
     problem: LqrProblem,
     params: LqrParameters | None = None,
     solution: LqrSolution | None = None,
 ) -> LqrSolution:
-    """Batched Riccati recursion (bsqp::Riccati).
+    """Batched Riccati recursion (backward then forward pass).
 
     Without C, D, d this is the typical recursion (Cholesky on R'); with them
     it solves the extended KKT system [R' D^T; D -eps I] (LU) at every stage.
@@ -42,7 +84,8 @@ def riccati(
     if solution is None:
         solution = LqrSolution.empty(problem)
     _check_solution(problem, solution)
-    _run("riccati", params, problem, solution)
+    state = _RiccatiState.empty(problem)
+    _run("riccati", params, problem, solution, state)
     return solution
 
 
@@ -126,13 +169,13 @@ def _check_solution(problem: LqrProblem, solution) -> None:
             raise ValueError(f"solution '{name}' must not require grad")
 
 
-def _run(solver: str, params, problem: LqrProblem, solution) -> None:
+def _run(solver: str, params, problem: LqrProblem, *buffers) -> None:
     device = problem.device
     kernel = getattr(_bsqp, f"{solver}_{device.type}")
     if device.type == "cpu":
-        kernel(params, problem, solution)
+        kernel(params, problem, *buffers)
         return
     # Run on the tensors' GPU, ordered with the surrounding torch work.
     with torch.cuda.device(device):
         stream = torch.cuda.current_stream(device).cuda_stream
-        kernel(params, problem, solution, stream)
+        kernel(params, problem, *buffers, stream)
