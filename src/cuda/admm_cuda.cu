@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <stdexcept>
+#include <type_traits>
 
 #include "bsqp/admm.h"
 #include "common/admm_item.h"
@@ -320,9 +322,50 @@ void Admm(const AdmmParameters<T>& params, const AdmmProblem<T>& prob,
     cuda::Run<T, true>(params, prob, sol, stream);
 }
 
-#define BSQP_INST(T)                                                       \
-    template void Admm<T>(const AdmmParameters<T>&, const AdmmProblem<T>&, \
-                          const AdmmSolution<T>&, cudaStream_t);
+template <class T>
+AdmmProblemBatched<T> MakeAdmmCuda(size_t n_batch, size_t horizon, size_t n_x,
+                                   size_t n_u, size_t n_c, size_t n_h) {
+    if (n_h > n_u) throw std::invalid_argument("need n_h <= n_u");
+    // Value-initialized: every array starts as nullptr, so FreeAdmmCuda can
+    // clean up after a failed allocation.
+    AdmmProblemBatched<T> p{};
+    p.n_batch = n_batch;
+    p.horizon = horizon;
+    p.n_x = n_x;
+    p.n_u = n_u;
+    p.n_h = n_h;
+    p.n_c = n_c;
+    try {
+        ForEachAdmmArray(p, [](auto& ptr, size_t n) {
+            using Ptr = std::remove_reference_t<decltype(ptr)>;
+            using U = std::remove_pointer_t<Ptr>;
+            if (n == 0) return;
+            void* d = nullptr;
+            cuda::CudaCheck(cudaMalloc(&d, n * sizeof(U)), "cudaMalloc");
+            ptr = static_cast<Ptr>(d);
+            cuda::CudaCheck(cudaMemset(d, 0, n * sizeof(U)), "cudaMemset");
+        });
+    } catch (...) {
+        FreeAdmmCuda(p);
+        throw;
+    }
+    return p;
+}
+
+template <class T>
+void FreeAdmmCuda(AdmmProblemBatched<T>& p) {
+    ForEachAdmmArray(p, [](auto& ptr, size_t) {
+        cudaFree(ptr);
+        ptr = nullptr;
+    });
+}
+
+#define BSQP_INST(T)                                                        \
+    template void Admm<T>(const AdmmParameters<T>&, const AdmmProblem<T>&,  \
+                          const AdmmSolution<T>&, cudaStream_t);            \
+    template AdmmProblemBatched<T> MakeAdmmCuda<T>(size_t, size_t, size_t,  \
+                                                   size_t, size_t, size_t); \
+    template void FreeAdmmCuda<T>(AdmmProblemBatched<T>&);
 BSQP_INST(float)
 BSQP_INST(double)
 #undef BSQP_INST

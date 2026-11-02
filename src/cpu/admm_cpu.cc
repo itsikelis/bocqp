@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "bsqp/admm.h"
@@ -216,9 +218,46 @@ void Admm(const AdmmParameters<T>& params, const AdmmProblemBatched<T>& prob) {
     cpu::Run<T>(params, prob);
 }
 
+template <class T>
+AdmmProblemBatched<T> MakeAdmmCpu(size_t n_batch, size_t horizon, size_t n_x,
+                                  size_t n_u, size_t n_c, size_t n_h) {
+    if (n_h > n_u) throw std::invalid_argument("need n_h <= n_u");
+    // Value-initialized: every array starts as nullptr, so FreeAdmmCpu can
+    // clean up after a failed allocation.
+    AdmmProblemBatched<T> p{};
+    p.n_batch = n_batch;
+    p.horizon = horizon;
+    p.n_x = n_x;
+    p.n_u = n_u;
+    p.n_h = n_h;
+    p.n_c = n_c;
+    try {
+        ForEachAdmmArray(p, [](auto& ptr, size_t n) {
+            using U =
+                std::remove_pointer_t<std::remove_reference_t<decltype(ptr)>>;
+            ptr = n > 0 ? new U[n]() : nullptr;
+        });
+    } catch (...) {
+        FreeAdmmCpu(p);
+        throw;
+    }
+    return p;
+}
+
+template <class T>
+void FreeAdmmCpu(AdmmProblemBatched<T>& p) {
+    ForEachAdmmArray(p, [](auto& ptr, size_t) {
+        delete[] ptr;
+        ptr = nullptr;
+    });
+}
+
 #define BSQP_INST(T)                                                       \
-    template void Admm<T>(const AdmmParameters<T>&, const AdmmProblem<T>&, \
-                          const AdmmSolution<T>&);
+    template void Admm<T>(const AdmmParameters<T>&,                        \
+                          const AdmmProblemBatched<T>&);                   \
+    template AdmmProblemBatched<T> MakeAdmmCpu<T>(size_t, size_t, size_t,  \
+                                                  size_t, size_t, size_t); \
+    template void FreeAdmmCpu<T>(AdmmProblemBatched<T>&);
 BSQP_INST(float)
 BSQP_INST(double)
 #undef BSQP_INST
