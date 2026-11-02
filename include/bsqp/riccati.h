@@ -56,7 +56,7 @@ struct Riccati {
     T* D = nullptr;  // [n_batch, horizon, n_h, n_u]
     T* d = nullptr;  // [n_batch, horizon, n_h]
 
-    // Solution
+    // Solution //
     T* dx;  // [n_batch, horizon+1, n_x]
     T* du;  // [n_batch, horizon, n_u]
     T* Ku;  // [n_batch, horizon, n_u, n_x]
@@ -72,8 +72,8 @@ struct Riccati {
 
     // State
     T *PA, *PB, *lin;
-    T* W;   // [S_ext | r_ext] -> overwritten by [K_ext | k_ext]
-    T* Ws;  // copy of [S_ext | r_ext]
+    T* W;      // [S_ext | r_ext] -> overwritten by [K_ext | k_ext]
+    T* Ws;     // copy of [S_ext | r_ext]
     T* fac;    // [n_batch, horizon, n_ext, n_ext] factor of R_ext per stage
     int* piv;  // [n_batch, horizon, n_ext] LU pivots, used when n_h > 0
 
