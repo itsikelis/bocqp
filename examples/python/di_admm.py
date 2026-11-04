@@ -1,7 +1,7 @@
 """Python version of examples/cpu/di_admm_cpu.cc.
 
 Batch of double integrators with input and velocity limits, solved by ADMM on
-the CPU or the GPU (picked from the tensor device).
+the CPU or the GPU (picked by the factory's device).
 
   state x = [position, velocity], control u = acceleration
   min  sum_k x_k^T Q x_k + u_k^T R u_k
@@ -16,7 +16,8 @@ import sys
 import time
 
 import torch
-from di_lqr import double_integrator
+from di_lqr import fill_double_integrator
+from di_lqr import initial_states
 
 import bsqp
 
@@ -33,44 +34,42 @@ def main():
 
     n_batch, horizon, n_x, n_u, n_c = 64, 59, 2, 1, 2
     u_max, v_max = 1.0, 0.5
-    data, x0 = double_integrator(n_batch, horizon, 0.1, dtype, device)
+    x0 = initial_states(n_batch)
 
+    # Allocates every array of the batch (problem, solution and solver
+    # state), zero-initialized, and fills the problem in place. The zeros are
+    # also a cold start: dx, du, mu, ksi and z are read on entry as the warm
+    # start, and rho_bar <= 0 means "start from params.rho_init".
+    prob = bsqp.MakeAdmmProblem(
+        n_batch, horizon, n_x, n_u, n_c, dtype=dtype, device=device
+    )
+    fill_double_integrator(prob, 0.1, x0)
     # Inequalities lb <= M dx + N du + n <= ub, n_c = 2 rows per stage:
     #   row 0: |u_k| <= u_max (N picks u; unbounded at the terminal stage,
     #          which has no control)
     #   row 1: |v_k| <= v_max (M picks the velocity)
-    def zeros(*shape):
-        return torch.zeros(shape, dtype=dtype, device=device)
-
-    M = zeros(n_batch, horizon + 1, n_c, n_x)
-    M[..., 1, 1] = 1.0
-    N = zeros(n_batch, horizon, n_c, n_u)
-    N[..., 0, 0] = 1.0
-    ub = zeros(n_batch, horizon + 1, n_c)
-    ub[..., 0] = u_max
-    ub[:, horizon, 0] = float("inf")
-    ub[..., 1] = v_max
-    problem = bsqp.AdmmProblem(
-        **data, M=M, N=N, n=zeros(n_batch, horizon + 1, n_c), lb=-ub, ub=ub
-    )
+    prob.N[..., 0, 0] = 1.0
+    prob.M[..., 1, 1] = 1.0
+    prob.ub[..., 0] = u_max
+    prob.ub[:, horizon, 0] = float("inf")
+    prob.ub[..., 1] = v_max
+    prob.lb.copy_(-prob.ub)
 
     # Default parameters with tighter tolerances (looser in float32).
-    tol = 1e-6 if dtype == torch.float64 else 1e-4
-    params = bsqp.AdmmParameters(eps_abs=tol, eps_rel=tol)
+    params = bsqp.AdmmParameters()
+    params.abs_tol = params.rel_tol = 1e-6 if dtype == torch.float64 else 1e-4
 
-    bsqp.admm(problem, params)  # warm-up (CUDA context, kernel attributes)
     if device.type == "cuda":
         torch.cuda.synchronize(device)
     t0 = time.perf_counter()
-    # Cold start; pass `solution=` to warm-start from a previous result.
-    sol = bsqp.admm(problem, params)
+    bsqp.AdmmBatched(params, prob)  # nothing is allocated
     if device.type == "cuda":
         torch.cuda.synchronize(device)
     ms = 1e3 * (time.perf_counter() - t0)
 
-    dx, du = sol.dx.cpu().double(), sol.du.cpu().double()
-    iters, status = sol.iters.cpu(), sol.status.cpu()
-    n_solved = (status == bsqp.QpStatus.SOLVED).sum().item()
+    dx, du = prob.dx.cpu().double(), prob.du.cpu().double()
+    iters, status = prob.iters.cpu(), prob.status.cpu()
+    n_solved = (status == int(bsqp.AdmmStatus.SOLVED)).sum().item()
 
     print(f"{'item':>6} {'x0':>9} {'pos_end':>9} {'vel_end':>9} {'iters':>6}")
     for i in range(n_batch):
