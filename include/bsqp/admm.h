@@ -71,7 +71,9 @@ struct AdmmParameters {
 };
 
 // QP problem plus the ADMM state, in/out (warm start). dx, du are read on entry
-// as the proximal / warm-start point.
+// as the proximal / warm-start point. Build it with MakeAdmmCpu / MakeAdmmCuda,
+// which check the dimensions and size every array, and don't change the
+// dimensions afterwards: Admm does not re-check them.
 template <class T, bool is_batched = true>
 struct AdmmProblem {
     size_t n_batch;
@@ -165,7 +167,11 @@ struct AdmmProblem {
     T* mu_prev;  // [n_batch, horizon+1, n_x]
     T* nu_prev;  // [n_batch, horizon, n_h]
     T* z_prev;   // [n_batch, horizon+1, n_c]
-    T* tmp;      // [n_batch, horizon+1, n_c]
+    T* tmp;      // [n_batch, horizon+1, n_c] scratch, one value per
+                 // constraint row. Carries nothing between steps: each step
+                 // writes it before reading it (ksi - rho z for the linear
+                 // augmented terms, M dx + N du for the z update and the
+                 // residuals).
 
     // View of batch item i.
     BSQP_HD AdmmProblem<T, false> Item(size_t i) const {
@@ -321,6 +327,68 @@ void ForEachAdmmArray(AdmmProblemBatched<T>& p, F&& f) {
     f(p.nu_prev, N * H * nh);
     f(p.z_prev, N * (H + 1) * nc);
     f(p.tmp, N * (H + 1) * nc);
+}
+
+// Convergence measures of one ADMM iterate (all inf-norms, NaN -> inf):
+//   r_prim = |M dx + N du - z|,  norm_p = max(|M dx + N du|, |z|),
+//   r_dual = |H x + q + A^T y| (Stationarity::res),
+//   norm_d = max(|H x|, |q|, |A^T y|) (Stationarity::norm).
+template <class T>
+struct Residuals {
+    T r_prim, r_dual, norm_p, norm_d;
+};
+
+// Stationarity of the original QP at an ADMM iterate.
+template <class T>
+struct Stationarity {
+    T res;   // || H x + q + A^T y ||_inf
+    T norm;  // max(||H x||, ||q||, ||A^T y||)_inf (OSQP-style normalizer)
+};
+
+// Generate a Riccati object with the augmented ADMM buffers
+template <class T, bool is_batched>
+BSQP_HD Riccati<T, is_batched> MakeRiccati(
+    const AdmmParameters<T>& params, const AdmmProblem<T, is_batched>& prob) {
+    Riccati<T, is_batched> r{};
+    r.n_batch = prob.n_batch;
+    r.horizon = prob.horizon;
+    r.n_x = prob.n_x;
+    r.n_u = prob.n_u;
+    r.n_h = prob.n_h;
+    r.gamma = params.riccati_gamma;
+    r.eps = params.riccati_eps;
+
+    r.A = prob.A;
+    r.B = prob.B;
+    r.b = prob.b;
+    r.Q = prob.Qc;
+    r.q = prob.qc;
+    r.R = prob.Rc;
+    r.r = prob.rc;
+    r.S = prob.Sc;
+    r.C = prob.C;
+    r.D = prob.D;
+    r.d = prob.d;
+
+    r.dx = prob.dx;
+    r.du = prob.du;
+    r.mu = prob.mu;
+    r.nu = prob.nu;
+    r.Ku = prob.Ku;
+    r.ku = prob.ku;
+    r.P = prob.P;
+    r.p = prob.p;
+    r.Knu = prob.Knu;
+    r.knu = prob.knu;
+    r.PA = prob.PA;
+    r.PB = prob.PB;
+    r.lin = prob.lin;
+    r.W = prob.W;
+    r.Ws = prob.Ws;
+    r.fac = prob.fac;
+    r.piv = prob.piv;
+
+    return r;
 }
 
 // Host pointers.

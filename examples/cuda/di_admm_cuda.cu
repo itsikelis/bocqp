@@ -1,9 +1,9 @@
-// GPU version of examples/di_admm_cpu.cc: the same batch, copied to the
+// GPU version of examples/cpu/di_admm_cpu.cc: the same batch, copied to the
 // device and solved with Admm.
 //
 // Build (one command) and run from the repository root:
 //   nvcc -std=c++17 -O2 -arch=native -DBSQP_HAVE_CUDA -Iinclude -Isrc
-//       examples/di_admm_cuda.cu src/cuda/admm_cuda.cu
+//       examples/cuda/di_admm_cuda.cu src/cuda/admm_cuda.cu
 //       -o build/di_admm_cuda
 //   ./build/di_admm_cuda
 #include <algorithm>
@@ -28,28 +28,21 @@
         }                                                                   \
     } while (0)
 
-// Device copy of a host array, freed when it goes out of scope.
+// Copies a host array into device memory of the same size.
 template <class T>
-struct DeviceArray {
-    T* ptr = nullptr;
-    size_t size;
+void Upload(T* device, const std::vector<T>& host) {
+    CUDA_CHECK(cudaMemcpy(device, host.data(), host.size() * sizeof(T),
+                          cudaMemcpyHostToDevice));
+}
 
-    explicit DeviceArray(const std::vector<T>& host) : size(host.size()) {
-        CUDA_CHECK(cudaMalloc(&ptr, size * sizeof(T)));
-        CUDA_CHECK(cudaMemcpy(ptr, host.data(), size * sizeof(T),
-                              cudaMemcpyHostToDevice));
-    }
-    ~DeviceArray() { cudaFree(ptr); }
-    DeviceArray(const DeviceArray&) = delete;
-    DeviceArray& operator=(const DeviceArray&) = delete;
-
-    std::vector<T> ToHost() const {
-        std::vector<T> host(size);
-        CUDA_CHECK(cudaMemcpy(host.data(), ptr, size * sizeof(T),
-                              cudaMemcpyDeviceToHost));
-        return host;
-    }
-};
+// Host copy of `size` elements of device memory.
+template <class T>
+std::vector<T> Download(const T* device, size_t size) {
+    std::vector<T> host(size);
+    CUDA_CHECK(cudaMemcpy(host.data(), device, size * sizeof(T),
+                          cudaMemcpyDeviceToHost));
+    return host;
+}
 
 int main() {
     // n_batch double integrators that differ only in their initial position,
@@ -110,86 +103,54 @@ int main() {
         b[i * horizon * n_x + 1] = A0[2] * x0i[0] + A0[3] * x0i[1];
     }
 
-    // Problem data on the device.
-    const DeviceArray<double> d_A(A), d_B(B), d_b(b), d_Q(Q), d_q(q), d_R(R),
-        d_r(r), d_S(S), d_M(M), d_N(N), d_n(n), d_lb(lb), d_ub(ub);
-
-    bsqp::AdmmProblem<double> prob{};
-    prob.n_batch = n_batch;
-    prob.horizon = horizon;
-    prob.n_x = n_x;
-    prob.n_u = n_u;
-    prob.A = d_A.ptr;
-    prob.B = d_B.ptr;
-    prob.b = d_b.ptr;
-    prob.Q = d_Q.ptr;
-    prob.q = d_q.ptr;
-    prob.R = d_R.ptr;
-    prob.r = d_r.ptr;
-    prob.S = d_S.ptr;
-    prob.n_c = n_c;
-    prob.M = d_M.ptr;
-    prob.N = d_N.ptr;
-    prob.n = d_n.ptr;
-    prob.lb = d_lb.ptr;
-    prob.ub = d_ub.ptr;
+    // Allocates every array of the batch (problem, solution and solver state)
+    // in device memory, zero-initialized, and copies the problem there. The
+    // zeros are also a cold start: dx, du, mu, ksi and z are read on entry as
+    // the warm start, and rho_bar <= 0 means "start from params.rho_init".
+    bsqp::AdmmProblemBatched<double> prob =
+        bsqp::MakeAdmmCuda<double>(n_batch, horizon, n_x, n_u, n_c);
+    Upload(prob.A, A);
+    Upload(prob.B, B);
+    Upload(prob.b, b);
+    Upload(prob.Q, Q);
+    Upload(prob.q, q);
+    Upload(prob.R, R);
+    Upload(prob.r, r);
+    Upload(prob.S, S);
+    Upload(prob.M, M);
+    Upload(prob.N, N);
+    Upload(prob.n, n);
+    Upload(prob.lb, lb);
+    Upload(prob.ub, ub);
 
     // Default parameters with tighter tolerances. The parameters are passed
     // by value to the kernel, so they stay on the host.
     bsqp::AdmmParameters<double> params{};
-    params.eps_abs = 1e-6;
-    params.eps_rel = 1e-6;
-
-    // Solution buffers on the device. dx, du, mu, ineq_mult and z are read on
-    // entry as the warm start (zeros = cold start); rho_bar <= 0 means "start
-    // from params.rho0".
-    const DeviceArray<double> d_dx(
-        std::vector<double>(n_batch * (horizon + 1) * n_x, 0.0)),
-        d_du(std::vector<double>(n_batch * horizon * n_u, 0.0)),
-        d_mu(std::vector<double>(n_batch * (horizon + 1) * n_x, 0.0)),
-        d_ineq_mult(std::vector<double>(n_batch * (horizon + 1) * n_c, 0.0)),
-        d_z(std::vector<double>(n_batch * (horizon + 1) * n_c, 0.0)),
-        d_rho(std::vector<double>(n_batch * (horizon + 1) * n_c, 0.0)),
-        d_r_prim(std::vector<double>(n_batch, 0.0)),
-        d_r_dual(std::vector<double>(n_batch, 0.0)),
-        d_rho_bar(std::vector<double>(n_batch, 0.0));
-    const DeviceArray<int8_t> d_active(
-        std::vector<int8_t>(n_batch * (horizon + 1) * n_c, 0));
-    const DeviceArray<int32_t> d_iters(std::vector<int32_t>(n_batch, 0)),
-        d_status(std::vector<int32_t>(n_batch, 0));
-
-    bsqp::AdmmSolution<double> sol{};
-    sol.dx = d_dx.ptr;
-    sol.du = d_du.ptr;
-    sol.mu = d_mu.ptr;
-    sol.ineq_mult = d_ineq_mult.ptr;
-    sol.active = d_active.ptr;
-    sol.iters = d_iters.ptr;
-    sol.status = d_status.ptr;
-    sol.r_prim = d_r_prim.ptr;
-    sol.r_dual = d_r_dual.ptr;
-    sol.z = d_z.ptr;
-    sol.rho = d_rho.ptr;
-    sol.rho_bar = d_rho_bar.ptr;
+    params.abs_tol = 1e-6;
+    params.rel_tol = 1e-6;
 
     // One GPU thread block per batch item, on the default stream.
     const auto t0 = std::chrono::steady_clock::now();
-    bsqp::Admm(params, prob, sol, /*stream=*/nullptr);
+    bsqp::Admm(params, prob, /*stream=*/nullptr);
     CUDA_CHECK(cudaDeviceSynchronize());
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();
 
-    const std::vector<double> dx = d_dx.ToHost(), du = d_du.ToHost();
-    const std::vector<int32_t> iters = d_iters.ToHost(),
-                               status = d_status.ToHost();
+    const std::vector<double> dx = Download(prob.dx,
+                                            n_batch * (horizon + 1) * n_x),
+                              du = Download(prob.du, n_batch * horizon * n_u);
+    const std::vector<int32_t> iters = Download(prob.iters, n_batch),
+                               status = Download(prob.status, n_batch);
+    bsqp::FreeAdmmCuda(prob);
 
     int n_solved = 0, max_iters = 0;
     double max_u = 0.0, max_v = 0.0;
     std::printf("%6s %9s %9s %9s %6s\n", "item", "x0", "pos_end", "vel_end",
                 "iters");
     for (size_t i = 0; i < n_batch; ++i) {
-        n_solved += status[i] == static_cast<int32_t>(bsqp::QpStatus::kSolved);
+        n_solved +=
+            status[i] == static_cast<int32_t>(bsqp::AdmmStatus::kSolved);
         max_iters = std::max(max_iters, iters[i]);
         for (size_t k = 0; k < horizon; ++k)
             max_u = std::fmax(max_u, std::fabs(du[i * horizon + k]));
