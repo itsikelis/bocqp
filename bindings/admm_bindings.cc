@@ -86,6 +86,10 @@ void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     f("nu_prev", p.nu_prev, {N, H, nh});
     f("z_prev", p.z_prev, {N, H + 1, nc});
     f("tmp", p.tmp, {N, H + 1, nc});
+    f("stat_hess_x", p.stat_hess_x, {N, nx});
+    f("stat_mult_x", p.stat_mult_x, {N, nx});
+    f("stat_hess_u", p.stat_hess_u, {N, nu});
+    f("stat_mult_u", p.stat_mult_u, {N, nu});
 }
 
 template <class T>

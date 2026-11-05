@@ -188,23 +188,6 @@ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     }
 }
 
-// Row i of the row-major [rows, n_cols] matrix X times v (length n_cols).
-template <class T>
-T RowDot(const T* X, int n_cols, int i, const T* v) {
-    T s = T(0);
-    for (int c = 0; c < n_cols; ++c) s += X[i * n_cols + c] * v[c];
-    return s;
-}
-
-// Column j of the row-major [n_rows, n_cols] matrix X (row j of X^T) times v
-// (length n_rows).
-template <class T>
-T ColDot(const T* X, int n_rows, int n_cols, int j, const T* v) {
-    T s = T(0);
-    for (int r = 0; r < n_rows; ++r) s += X[r * n_cols + j] * v[r];
-    return s;
-}
-
 // Stationarity of the original QP at the (dx, du, mu, nu, xi = ksi) of `prob`;
 // see src/cuda/admm_cuda.cu.
 template <class T>
@@ -231,50 +214,57 @@ Stationarity<T> CalculateStationarity(const AdmmParameters<T>& params,
     const T* nu = prob.nu;
     const T* xi = prob.ksi;
 
-    // Each entry j of the Hessian term h = H x and of the multiplier term
-    // a = A^T y is a dot product, computed on its own and folded into the
-    // max-norms at once, so no vector of h or a is stored (Eigen vectors would
-    // be heap temporaries).
     Stationarity<T> out{T(0), T(0)};
-    auto acc = [&](T h, T lin, T a) {
-        out.res = std::max(out.res, NanToInf(std::abs(h + lin + a)));
-        out.norm = std::max(
-            out.norm,
-            std::max(std::abs(h), std::max(std::abs(lin), std::abs(a))));
+    // Per-stage terms of H x + q + A^T y, in the problem's buffers.
+    VecMap<T> hx(prob.stat_hess_x, n_x), ay(prob.stat_mult_x, n_x);
+    VecMap<T> hu(prob.stat_hess_u, n_u), au(prob.stat_mult_u, n_u);
+    auto acc = [&](const VecMap<T>& h, const T* lin, const VecMap<T>& a) {
+        for (int j = 0; j < h.size(); ++j) {
+            out.res =
+                std::max(out.res, NanToInf(std::abs(h[j] + lin[j] + a[j])));
+            out.norm = std::max(
+                out.norm, std::max(std::abs(h[j]),
+                                   std::max(std::abs(lin[j]), std::abs(a[j]))));
+        }
     };
     for (int k = 1; k <= horizon; ++k) {
         const bool last = k == horizon;
-        const T* dxk = dx + k * n_x;
-        const T* xik = xi + k * n_c;
-        const T* muk = mu + k * n_x;
-        for (int j = 0; j < n_x; ++j) {
-            // h = (Q dx + S^T du)_j, a = (-mu + M^T xi + A^T mu+ + C^T nu)_j
-            T h = RowDot(prob.Q + k * sz_xx, n_x, j, dxk);
-            T a = -muk[j] + ColDot(prob.M + k * sz_cx, n_c, n_x, j, xik);
-            if (!last) {
-                h += ColDot(prob.S + k * sz_ux, n_u, n_x, j, du + k * n_u);
-                a += ColDot(prob.A + k * sz_xx, n_x, n_x, j, muk + n_x);
-                if (n_h > 0)
-                    a += ColDot(prob.C + k * sz_hx, n_h, n_x, j, nu + k * n_h);
-            }
-            acc(h, prob.q[k * n_x + j], a);
+        ConstVecMap<T> dxk(dx + k * n_x, n_x), xk(xi + k * n_c, n_c);
+        hx.noalias() = ConstMatMap<T>(prob.Q + k * sz_xx, n_x, n_x) * dxk;
+        ay = -ConstVecMap<T>(mu + k * n_x, n_x);
+        ay.noalias() +=
+            ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x).transpose() * xk;
+        if (!last) {
+            hx.noalias() +=
+                ConstMatMap<T>(prob.S + k * sz_ux, n_u, n_x).transpose() *
+                ConstVecMap<T>(du + k * n_u, n_u);
+            ay.noalias() +=
+                ConstMatMap<T>(prob.A + k * sz_xx, n_x, n_x).transpose() *
+                ConstVecMap<T>(mu + (k + 1) * n_x, n_x);
+            if (n_h > 0)
+                ay.noalias() +=
+                    ConstMatMap<T>(prob.C + k * sz_hx, n_h, n_x).transpose() *
+                    ConstVecMap<T>(nu + k * n_h, n_h);
         }
+        acc(hx, prob.q + k * n_x, ay);
     }
     for (int k = 0; k < horizon; ++k) {
-        const T* duk = du + k * n_u;
-        const T* mu_next = mu + (k + 1) * n_x;
-        for (int j = 0; j < n_u; ++j) {
-            // h = (R du + gamma du + S dx)_j,
-            // a = (B^T mu+ + N^T xi + D^T nu)_j
-            T h = RowDot(prob.R + k * sz_uu, n_u, j, duk);
-            h += params.riccati_gamma * duk[j];
-            h += RowDot(prob.S + k * sz_ux, n_x, j, dx + k * n_x);
-            T a = ColDot(prob.B + k * sz_xu, n_x, n_u, j, mu_next);
-            a += ColDot(prob.N + k * sz_cu, n_c, n_u, j, xi + k * n_c);
-            if (n_h > 0)
-                a += ColDot(prob.D + k * sz_hu, n_h, n_u, j, nu + k * n_h);
-            acc(h, prob.r[k * n_u + j], a);
-        }
+        ConstVecMap<T> duk(du + k * n_u, n_u);
+        hu.noalias() = ConstMatMap<T>(prob.R + k * sz_uu, n_u, n_u) * duk;
+        hu += params.riccati_gamma * duk;
+        hu.noalias() += ConstMatMap<T>(prob.S + k * sz_ux, n_u, n_x) *
+                        ConstVecMap<T>(dx + k * n_x, n_x);
+        au.noalias() =
+            ConstMatMap<T>(prob.B + k * sz_xu, n_x, n_u).transpose() *
+            ConstVecMap<T>(mu + (k + 1) * n_x, n_x);
+        au.noalias() +=
+            ConstMatMap<T>(prob.N + k * sz_cu, n_c, n_u).transpose() *
+            ConstVecMap<T>(xi + k * n_c, n_c);
+        if (n_h > 0)
+            au.noalias() +=
+                ConstMatMap<T>(prob.D + k * sz_hu, n_h, n_u).transpose() *
+                ConstVecMap<T>(nu + k * n_h, n_h);
+        acc(hu, prob.r + k * n_u, au);
     }
     return out;
 }

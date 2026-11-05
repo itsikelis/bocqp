@@ -172,6 +172,13 @@ struct AdmmProblem {
                  // writes it before reading it (ksi - rho z for the linear
                  // augmented terms, M dx + N du for the z update and the
                  // residuals).
+    // Stationarity terms of one stage, rewritten at every stage of every
+    // convergence check: H x = stat_hess, A^T y = stat_mult, for the state rows
+    // (n_x) and the control rows (n_u) of the KKT gradient H x + q + A^T y.
+    T* stat_hess_x;  // [n_batch, n_x]
+    T* stat_mult_x;  // [n_batch, n_x]
+    T* stat_hess_u;  // [n_batch, n_u]
+    T* stat_mult_u;  // [n_batch, n_u]
 
     // View of batch item i.
     BSQP_HD AdmmProblem<T, false> Item(size_t i) const {
@@ -251,6 +258,10 @@ struct AdmmProblem {
         s.nu_prev = nu_prev + i * H * n_h;
         s.z_prev = z_prev + i * (H + 1) * n_c;
         s.tmp = tmp + i * (H + 1) * n_c;
+        s.stat_hess_x = stat_hess_x + i * n_x;
+        s.stat_mult_x = stat_mult_x + i * n_x;
+        s.stat_hess_u = stat_hess_u + i * n_u;
+        s.stat_mult_u = stat_mult_u + i * n_u;
 
         return s;
     }
@@ -327,6 +338,10 @@ void ForEachAdmmArray(AdmmProblemBatched<T>& p, F&& f) {
     f(p.nu_prev, N * H * nh);
     f(p.z_prev, N * (H + 1) * nc);
     f(p.tmp, N * (H + 1) * nc);
+    f(p.stat_hess_x, N * nx);
+    f(p.stat_mult_x, N * nx);
+    f(p.stat_hess_u, N * nu);
+    f(p.stat_mult_u, N * nu);
 }
 
 // Convergence measures of one ADMM iterate (all inf-norms, NaN -> inf):
