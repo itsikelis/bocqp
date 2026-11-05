@@ -53,17 +53,21 @@ T AdmmUpdateRho(T rho_bar, const Residuals<T>& r,
 }
 
 // out += L^T diag(w) Rt, with L [n_c, n_l], Rt [n_c, n_r] and out [n_l, n_r]
-// row-major. Each entry is summed over the n_c rows on its own, so there is no
-// intermediate diag(w) Rt (Eigen would put it in a heap temporary).
+// row-major, as one rank-1 update per row c: out += (w_c L_c)^T Rt_c. There is
+// no intermediate diag(w) Rt (Eigen would put it in a heap temporary), and the
+// inner loop is contiguous in Rt and out, so it vectorizes; zero entries of
+// w_c L_c (sparse constraint rows) are skipped.
 template <class T>
 void AddWeightedGram(const T* L, const T* w, const T* Rt, int n_c, int n_l,
                      int n_r, T* out) {
-    for (int i = 0; i < n_l; ++i) {
-        for (int j = 0; j < n_r; ++j) {
-            T s = T(0);
-            for (int c = 0; c < n_c; ++c)
-                s += L[c * n_l + i] * (w[c] * Rt[c * n_r + j]);
-            out[i * n_r + j] += s;
+    for (int c = 0; c < n_c; ++c) {
+        const T* Lc = L + c * n_l;
+        const T* Rtc = Rt + c * n_r;
+        for (int i = 0; i < n_l; ++i) {
+            const T a = w[c] * Lc[i];
+            if (a == T(0)) continue;
+            T* out_i = out + i * n_r;
+            for (int j = 0; j < n_r; ++j) out_i[j] += a * Rtc[j];
         }
     }
 }
