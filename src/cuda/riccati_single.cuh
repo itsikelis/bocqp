@@ -22,7 +22,9 @@ __device__ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
 
     const int tid = threadIdx.x, n_threads = blockDim.x;
-    const int horizon = r.horizon; const int n_x = r.n_x; const int n_u = r.n_u;
+    const int horizon = r.horizon;
+    const int n_x = r.n_x;
+    const int n_u = r.n_u;
     const int n_h = has_eq ? r.n_h : 0;
 
     const int n_ext = n_u + n_h, n_cols = n_x + 1;
@@ -60,8 +62,8 @@ __device__ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
         for (int idx = tid; idx < n_x; idx += n_threads)
             lin[idx] = r.p[(k + 1) * n_x + idx];
         __syncthreads();
-        la::Gemm<false, false>(n_x, 1, n_x, Pn, n_x, r.b + k * n_x, 1,
-                               lin, 1, true);
+        la::Gemm<false, false>(n_x, 1, n_x, Pn, n_x, r.b + k * n_x, 1, lin, 1,
+                               true);
 
         for (int idx = tid; idx < static_cast<int>(sz_xx); idx += n_threads)
             Pk[idx] = r.Q[k * sz_xx + idx];
@@ -71,8 +73,7 @@ __device__ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
             const int a = idx / n_ext, c = idx % n_ext;
             T v;
             if (a < n_u && c < n_u)
-                v = r.R[k * sz_uu + a * n_u + c] +
-                    (a == c ? r.gamma : T(0));
+                v = r.R[k * sz_uu + a * n_u + c] + (a == c ? r.gamma : T(0));
             else if (a < n_u)
                 v = r.D[k * sz_hu + (c - n_u) * n_u + a];
             else if (c < n_u)
@@ -85,8 +86,7 @@ __device__ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
             const int a = idx / n_cols, c = idx % n_cols;
             T v;
             if (a < n_u)
-                v = (c < n_x) ? r.S[k * sz_ux + a * n_x + c]
-                              : r.r[k * n_u + a];
+                v = (c < n_x) ? r.S[k * sz_ux + a * n_x + c] : r.r[k * n_u + a];
             else
                 v = (c < n_x) ? r.C[k * sz_hx + (a - n_u) * n_x + c]
                               : r.d[k * n_h + (a - n_u)];
@@ -180,15 +180,15 @@ __device__ void RiccatiForwardItem(const RiccatiItem<T>& r) {
         for (int idx = tid; idx < n_x; idx += n_threads)
             dxn[idx] = r.b[k * n_x + idx];
         __syncthreads();
-        la::Gemm<false, false>(n_u, 1, n_x, r.Ku + k * sz_ux, n_x, dxk,
-                               1, duk, 1, true);
+        la::Gemm<false, false>(n_u, 1, n_x, r.Ku + k * sz_ux, n_x, dxk, 1, duk,
+                               1, true);
         if (has_eq)
-            la::Gemm<false, false>(n_h, 1, n_x, r.Knu + k * sz_hx, n_x,
-                                   dxk, 1, r.nu + k * n_h, 1, true);
-        la::Gemm<false, false>(n_x, 1, n_x, r.A + k * sz_xx, n_x, dxk, 1,
-                               dxn, 1, true);
-        la::Gemm<false, false>(n_x, 1, n_u, r.B + k * sz_xu, n_u, duk, 1,
-                               dxn, 1, true);
+            la::Gemm<false, false>(n_h, 1, n_x, r.Knu + k * sz_hx, n_x, dxk, 1,
+                                   r.nu + k * n_h, 1, true);
+        la::Gemm<false, false>(n_x, 1, n_x, r.A + k * sz_xx, n_x, dxk, 1, dxn,
+                               1, true);
+        la::Gemm<false, false>(n_x, 1, n_u, r.B + k * sz_xu, n_u, duk, 1, dxn,
+                               1, true);
     }
 
     for (int idx = tid; idx < (horizon + 1) * n_x; idx += n_threads)
@@ -196,8 +196,7 @@ __device__ void RiccatiForwardItem(const RiccatiItem<T>& r) {
     __syncthreads();
     for (int k = 0; k <= horizon; ++k)
         la::Gemm<false, false>(n_x, 1, n_x, r.P + k * sz_xx, n_x,
-                               r.dx + k * n_x, 1, r.mu + k * n_x,
-                               1, true);
+                               r.dx + k * n_x, 1, r.mu + k * n_x, 1, true);
 }
 
 // Backward pass for the linear terms only (p, ku, knu), reusing P, Ku, Knu
@@ -244,11 +243,10 @@ __device__ void RiccatiBackwardLinearItem(const RiccatiItem<T>& r) {
         for (int idx = tid; idx < n_x; idx += n_threads)
             pk[idx] = r.q[k * n_x + idx];
         for (int idx = tid; idx < n_ext; idx += n_threads)
-            rext[idx] = idx < n_u ? r.r[k * n_u + idx]
-                                  : r.d[k * n_h + idx - n_u];
+            rext[idx] =
+                idx < n_u ? r.r[k * n_u + idx] : r.d[k * n_h + idx - n_u];
         __syncthreads();
-        la::Gemm<false, false>(n_x, 1, n_x, Pn, n_x, r.b + k * n_x, 1,
-                               lin, 1,
+        la::Gemm<false, false>(n_x, 1, n_x, Pn, n_x, r.b + k * n_x, 1, lin, 1,
                                true);  // lin = P b + p
         la::Gemm<true, false>(n_x, 1, n_x, Ak, n_x, lin, 1, pk, 1,
                               true);  // q' = q + A^T lin
@@ -273,8 +271,8 @@ __device__ void RiccatiBackwardLinearItem(const RiccatiItem<T>& r) {
         }
         __syncthreads();
 
-        la::Gemm<true, false>(n_x, 1, n_u, r.Ku + k * sz_ux, n_x, rext,
-                              1, pk, 1,
+        la::Gemm<true, false>(n_x, 1, n_u, r.Ku + k * sz_ux, n_x, rext, 1, pk,
+                              1,
                               true);  // p_k += Ku^T r'
         if (has_eq)
             la::Gemm<true, false>(n_x, 1, n_h, r.Knu + k * sz_hx, n_x,

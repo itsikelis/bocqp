@@ -6,14 +6,16 @@ include(FetchContent)
 FetchContent_Declare(
   doctest
   URL https://github.com/doctest/doctest/archive/refs/tags/v2.4.12.tar.gz
-  FIND_PACKAGE_ARGS 2.4 CONFIG)
+  FIND_PACKAGE_ARGS 2.4 CONFIG
+)
 set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
 set(DOCTEST_NO_INSTALL ON CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
   osqp
   URL https://github.com/osqp/osqp/archive/refs/tags/v1.0.0.tar.gz
-  FIND_PACKAGE_ARGS 1.0 CONFIG)
+  FIND_PACKAGE_ARGS 1.0 CONFIG
+)
 set(OSQP_BUILD_SHARED_LIB OFF CACHE BOOL "" FORCE)
 set(OSQP_BUILD_DEMO_EXE OFF CACHE BOOL "" FORCE)
 set(OSQP_BUILD_UNITTESTS OFF CACHE BOOL "" FORCE)
@@ -26,8 +28,10 @@ if(NOT TARGET osqp::osqpstatic)
 endif()
 
 add_executable(bsqp_tests main.cc test_admm_cpu.cc)
-target_link_libraries(bsqp_tests PRIVATE bsqp_cpu doctest::doctest
-                                         osqp::osqpstatic)
+target_link_libraries(
+  bsqp_tests
+  PRIVATE bsqp_cpu doctest::doctest osqp::osqpstatic
+)
 # Tests include their helpers as "tests/...", like the bindings.
 target_include_directories(bsqp_tests PRIVATE ${PROJECT_SOURCE_DIR})
 target_compile_options(bsqp_tests PRIVATE -Wall -Wextra)

@@ -81,8 +81,7 @@ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
             Rext.topRightCorner(n_u, n_h) = Dk.transpose();
             Rext.bottomLeftCorner(n_h, n_u) = Dk;
             Rext.bottomRightCorner(n_h, n_h).setZero();
-            Rext.bottomRightCorner(n_h, n_h).diagonal().setConstant(
-                -r.eps);
+            Rext.bottomRightCorner(n_h, n_h).diagonal().setConstant(-r.eps);
             W.bottomLeftCorner(n_h, n_x) =
                 ConstMatMap<T>(r.C + k * sz_hx, n_h, n_x);
             W.col(n_x).tail(n_h) = ConstVecMap<T>(r.d + k * n_h, n_h);

@@ -5,7 +5,7 @@ DerivePointerAlignment: false
 PointerAlignment: Left
 IndentWidth: 4
 ContinuationIndentWidth: 4
-AccessModifierOffset: -4
+AccessModifierOffset: -3  # public:/private: one space in, as cpplint expects
 IncludeBlocks: Regroup
 IncludeCategories:
   # C system headers.

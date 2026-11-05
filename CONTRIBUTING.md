@@ -8,7 +8,50 @@ cmake --build build
 ```
 
 This builds the `bsqp_cpu` and `bsqp_cuda` static libraries and the
-examples (`-DBSQP_BUILD_EXAMPLES=OFF` to skip them).
+examples (`-DBSQP_BUILD_EXAMPLES=OFF` to skip them). It needs CMake 3.24 or
+newer, Eigen 3.4 or newer and OpenMP (see the [README](README.md#requirements)).
+
+### Tests
+
+The C++ tests use [doctest](https://github.com/doctest/doctest) and
+[OSQP](https://osqp.org) 1.0 as the reference solver. CMake uses installed
+copies when `find_package` finds them and otherwise downloads and builds them
+with FetchContent, so the first configure needs network access
+(`-DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER` always downloads).
+
+```sh
+cmake -S . -B build -G Ninja -DBSQP_BUILD_TESTS=ON
+cmake --build build
+./build/tests/bsqp_tests                  # or: ctest --test-dir build --output-on-failure
+./build/tests/bsqp_tests -ltc             # list the test cases
+./build/tests/bsqp_tests -tc="*KKT*"      # run the matching ones ("*CPU*", "*CUDA*<double>", ...)
+./build/tests/bsqp_tests -s               # also print the passing assertions with their values
+```
+
+ctest runs the whole binary as one test; filter with the binary itself. Every
+test case runs for `float` and `double`, over the batches of `kCases`:
+
+| Test case          | Checks, for every batch item                                         |
+|--------------------|----------------------------------------------------------------------|
+| `Admm CPU vs OSQP` | `kSolved`, and `dx`, `du` match OSQP on the same problem             |
+| `Admm CPU KKT`     | the KKT conditions of the solution (`dx`, `du`, `mu`, `nu`, `ksi`)   |
+| `Admm CUDA ...`    | the same on the GPU; passes with a message when there is no device   |
+
+- `tests/cases.h`: the problem sizes `kCases`
+  (`{n_batch, horizon, n_x, n_u, n_h, n_c}`), the Admm parameters and the
+  tolerances. Add a row to test another size.
+- `tests/random_problem.h`: `MakeRandomAdmmCpu` / `MakeRandomAdmmCuda`, seeded
+  random batches (the same seed gives the same batch on both). The items are
+  convex, have stable dynamics and are feasible by construction; some bounds
+  are active at the optimum.
+- `tests/solve_osqp.h`: the same QP, solved per item with OSQP.
+- `tests/kkt.h`: the KKT conditions recomputed from the problem data. Items
+  that did not reach `kSolved` are reported, not checked.
+
+OSQP is run at the Admm tolerance, so the comparison checks that the two
+solvers agree at the same accuracy. The CUDA tests are plain host C++: they
+drive the CUDA backend through its host API, so doctest never goes through
+nvcc.
 
 ### In Docker
 
@@ -20,6 +63,8 @@ mounted at `/src`. It needs the NVIDIA Container Toolkit for `--gpus all`.
 scripts/docker.sh                            # configure + build into build/docker
 scripts/docker.sh build/docker/di_admm_cpu   # run a binary
 scripts/docker.sh bash                       # shell in the container
+scripts/docker.sh bash -c "cmake -S . -B build/docker -G Ninja -DBSQP_BUILD_TESTS=ON \
+  && cmake --build build/docker && build/docker/tests/bsqp_tests"
 ```
 
 Rebuild the image after changing the Dockerfile with
@@ -41,11 +86,14 @@ change. For a CPU-only build pass
 `--config-settings=cmake.define.BSQP_ENABLE_CUDA=OFF` (or build with plain
 CMake: `-DBSQP_BUILD_PYTHON=ON -DPython_EXECUTABLE=.venv/bin/python`).
 
-The dataclasses in `python/bsqp/types.py` mirror the C++ structs field by
-field; `bsqp.riccati` / `bsqp.admm` run on the CPU or the GPU depending on the
-tensor device, in float32 or float64 depending on the tensor dtype, and pick
-the equality-constrained recursion when `C`, `D`, `d` are given (as
-`bsqp::Riccati` / `bsqp::Admm` do in C++ when `n_h > 0`).
+`python/bsqp/solve.py` follows the C++ API: `MakeRiccati` / `MakeAdmmProblem`
+allocate a batch (the factories, with `device` and `dtype` in place of the
+Cpu/Cuda and float/double variants) whose arrays are torch tensors viewing the
+C++ memory; fill them in place and call `RiccatiBackwardBatched`,
+`RiccatiForwardBatched` or `AdmmBatched`. The structs, `AdmmParameters` and
+the enums come from the nanobind module (`bindings/`). On CUDA the solves run
+asynchronously on `stream`, by default torch's current stream. As in C++, the
+equality-constrained recursion is used when `n_h > 0`.
 
 ## Code style
 
@@ -53,22 +101,30 @@ The repository follows the [Google C++ Style Guide](https://google.github.io/sty
 
 | Language   | Formatter                         | Linters                                             |
 |------------|-----------------------------------|-----------------------------------------------------|
-| C++ / CUDA | `clang-format` (`.clang-format`)  | `cpplint` (`CPPLINT.cfg`), `clang-tidy` naming (`.clang-tidy`) |
+| C++ / CUDA | `clang-format` (`.clang-format`)  | `cpplint` (`CPPLINT.cfg`), `clang-tidy` (`.clang-tidy`) |
 | Python     | `ruff format`                     | `ruff check` (`pyproject.toml`)                     |
+| CMake      | `gersemi` (`.gersemirc`)          |                                                     |
+| Shell      |                                   | `shellcheck`                                        |
 
-Use `clang-format` and `clang-tidy` 22 (from LLVM) and `cpplint`
-(e.g. `pipx install cpplint`). To run them by hand do:
+clang-tidy runs the naming rules plus the `bugprone`, `performance` and
+`google` checks; `.clang-tidy` lists the ones left out and why. The `uv sync`
+dev group provides all the tools (`clang-format` and `clang-tidy` 22), so run
+them through `uv run`. To check without modifying files:
 
 ```sh
-clang-format -i $(git ls-files '*.cc' '*.h' '*.cu' '*.cuh')
-cpplint --recursive src include bindings
-scripts/run_clang_tidy.sh                 # naming check; CLANG_TIDY=... to pick the binary
-                                          # (uv run ... to include the bindings)
-uv run ruff format python examples && uv run ruff check python examples
+uv run clang-format --dry-run -Werror $(git ls-files '*.cc' '*.h' '*.cu' '*.cuh')
+uv run cpplint --recursive --quiet src include bindings tests examples
+uv run scripts/run_clang_tidy.sh          # CLANG_TIDY=... to pick the binary
+uv run ruff format --check python examples && uv run ruff check python examples
+uv run gersemi --check $(git ls-files '*CMakeLists.txt' '*.cmake')
+uv run shellcheck $(git ls-files '*.sh')
 ```
 
-The `uv sync` dev group provides `cpplint`, `clang-format`, `clang-tidy` and
-`ruff`, so the commands above also work through `uv run`.
+To apply the fixes, use `clang-format -i ...`, `ruff format python examples`
+and `gersemi -i ...`. `scripts/run_clang_tidy.sh` configures a compile database
+in `build/tidy` with the tests and, under `uv run`, the bindings, so its first
+run fetches doctest and OSQP; the CUDA sources are parsed with clang's CUDA
+frontend and need `nvcc` on the `PATH` (or `CUDA_PATH`).
 
 ### Naming exception: math symbols
 

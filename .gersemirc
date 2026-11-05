@@ -1,0 +1,5 @@
+# CMake formatting (gersemi): 2-space indentation, 80 columns.
+indent: 2
+line_length: 80
+# nanobind_add_module comes from nanobind's CMake package.
+warn_about_unknown_commands: false

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs clang-tidy (Google naming rules, see .clang-tidy) over the C++ and CUDA
-# sources using a compile database generated in build/tidy. The Python
+# sources using a compile database generated in build/tidy. The tests are
+# configured too (so the first run fetches doctest and OSQP), and the Python
 # bindings are included when nanobind is importable (e.g. under `uv run`).
 set -euo pipefail
 
@@ -18,7 +19,7 @@ if "${python}" -c "import nanobind" 2> /dev/null; then
 fi
 
 cmake -S "${root}" -B "${build}" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  "${py_args[@]}" "$@" > /dev/null
+  -DBSQP_BUILD_TESTS=ON "${py_args[@]}" "$@" > /dev/null
 
 cd "${root}"
 mapfile -t cc_files < <(git ls-files "${cc_pathspec[@]}")

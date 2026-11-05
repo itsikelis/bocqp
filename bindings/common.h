@@ -44,7 +44,7 @@ inline void CudaCheck(cudaError_t e, const char* what) {
 
 // Makes `device` current for the scope and restores the previous device.
 class DeviceGuard {
-public:
+ public:
     explicit DeviceGuard(int device) {
         CudaCheck(cudaGetDevice(&prev_), "cudaGetDevice");
         if (device != prev_) CudaCheck(cudaSetDevice(device), "cudaSetDevice");
@@ -57,7 +57,7 @@ public:
     DeviceGuard(const DeviceGuard&) = delete;
     DeviceGuard& operator=(const DeviceGuard&) = delete;
 
-private:
+ private:
     int prev_ = 0;
 };
 #endif
@@ -106,8 +106,8 @@ struct Handle {
     nb::capsule memory;
     nb::dict views;
 
-    bool cuda() const { return f32 ? f32->cuda : f64->cuda; }
-    int device() const { return f32 ? f32->device : f64->device; }
+    bool IsCuda() const { return f32 ? f32->cuda : f64->cuda; }
+    int Device() const { return f32 ? f32->device : f64->device; }
 
     // f(s) with the float or the double struct.
     template <class F>
@@ -199,9 +199,9 @@ void DefCommon(nb::class_<Handle<S>>& cls) {
         .def_prop_ro(
             "n_h",
             [](const H& h) { return h.Visit([](auto& s) { return s.n_h; }); })
-        .def_prop_ro("is_cuda", [](const H& h) { return h.cuda(); })
+        .def_prop_ro("is_cuda", [](const H& h) { return h.IsCuda(); })
         .def_prop_ro("device_index",
-                     [](const H& h) { return h.cuda() ? h.device() : -1; })
+                     [](const H& h) { return h.IsCuda() ? h.Device() : -1; })
         .def_prop_ro("is_float32", [](const H& h) { return h.f32 != nullptr; });
 }
 
@@ -210,12 +210,14 @@ void DefCommon(nb::class_<Handle<S>>& cls) {
 // allocated.
 template <template <class> class S, class Cpu, class Cuda>
 void Solve(const Handle<S>& h, uintptr_t stream, Cpu&& cpu, Cuda&& cuda) {
-    if (h.cuda()) {
+    if (h.IsCuda()) {
 #ifdef BSQP_HAVE_CUDA
         nb::gil_scoped_release release;
-        DeviceGuard guard(h.device());
-        h.Visit(
-            [&](auto& s) { cuda(s, reinterpret_cast<cudaStream_t>(stream)); });
+        DeviceGuard guard(h.Device());
+        // Python passes the stream as an integer handle.
+        // NOLINTNEXTLINE(performance-no-int-to-ptr)
+        const auto cuda_stream = reinterpret_cast<cudaStream_t>(stream);
+        h.Visit([&](auto& s) { cuda(s, cuda_stream); });
 #else
         (void)cuda;
         ThrowNoCuda();

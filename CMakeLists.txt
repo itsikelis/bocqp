@@ -4,7 +4,11 @@ project(bsqp LANGUAGES CXX)
 option(BSQP_ENABLE_CUDA "Build the CUDA backend" ON)
 option(BSQP_BUILD_EXAMPLES "Build the examples" ON)
 option(BSQP_BUILD_PYTHON "Build the nanobind Python module" OFF)
-option(BSQP_BUILD_TESTS "Build the doctest tests (fetches doctest and OSQP if not installed)" OFF)
+option(
+  BSQP_BUILD_TESTS
+  "Build the doctest tests (fetches doctest and OSQP if not installed)"
+  OFF
+)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
@@ -73,8 +77,12 @@ if(BSQP_BUILD_PYTHON)
   find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
   # scikit-build-core puts nanobind on CMAKE_PREFIX_PATH; plain cmake builds ask the interpreter.
   if(NOT SKBUILD)
-    execute_process(COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
-                    OUTPUT_VARIABLE NB_DIR OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(
+      COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+      OUTPUT_VARIABLE NB_DIR
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      COMMAND_ERROR_IS_FATAL ANY
+    )
     list(APPEND CMAKE_PREFIX_PATH "${NB_DIR}")
   endif()
   find_package(nanobind CONFIG REQUIRED)
@@ -82,7 +90,8 @@ if(BSQP_BUILD_PYTHON)
   # The static libraries end up in a shared module.
   set_target_properties(bsqp_cpu PROPERTIES POSITION_INDEPENDENT_CODE ON)
   nanobind_add_module(_bsqp NB_STATIC bindings/module.cc
-                      bindings/riccati_bindings.cc bindings/admm_bindings.cc)
+                      bindings/riccati_bindings.cc bindings/admm_bindings.cc
+  )
   target_include_directories(_bsqp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(_bsqp PRIVATE bsqp_cpu)
   target_compile_options(_bsqp PRIVATE -Wall -Wextra)

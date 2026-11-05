@@ -168,16 +168,16 @@ OsqpSolution SolveOsqp(const AdmmProblemBatched<T>& prob, double eps = 1e-9,
         std::vector<OSQPFloat> Px, Ax;
         P.ToCsc(n, &Pp, &Pi, &Px);
         A.ToCsc(n, &Ap, &Ai, &Ax);
-        OSQPCscMatrix* P_csc =
+        OSQPCscMatrix* Pcsc =
             OSQPCscMatrix_new(n, n, static_cast<OSQPInt>(Px.size()), Px.data(),
                               Pi.data(), Pp.data());
-        OSQPCscMatrix* A_csc =
+        OSQPCscMatrix* Acsc =
             OSQPCscMatrix_new(m, n, static_cast<OSQPInt>(Ax.size()), Ax.data(),
                               Ai.data(), Ap.data());
 
         OSQPSolver* solver = nullptr;
-        const OSQPInt err = osqp_setup(&solver, P_csc, q.data(), A_csc,
-                                       l.data(), u.data(), m, n, settings);
+        const OSQPInt err = osqp_setup(&solver, Pcsc, q.data(), Acsc, l.data(),
+                                       u.data(), m, n, settings);
         if (err == 0) osqp_solve(solver);
         if (err == 0 && solver->info->status_val == OSQP_SOLVED) {
             const OSQPFloat* z = solver->solution->x;
@@ -190,8 +190,8 @@ OsqpSolution SolveOsqp(const AdmmProblemBatched<T>& prob, double eps = 1e-9,
         out.status[item] =
             err == 0 ? static_cast<int>(solver->info->status_val) : -1;
         osqp_cleanup(solver);
-        OSQPCscMatrix_free(P_csc);
-        OSQPCscMatrix_free(A_csc);
+        OSQPCscMatrix_free(Pcsc);
+        OSQPCscMatrix_free(Acsc);
     }
     OSQPSettings_free(settings);
     return out;
