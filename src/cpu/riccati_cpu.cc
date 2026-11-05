@@ -2,6 +2,7 @@
 #include <type_traits>
 
 #include "bsqp/riccati.h"
+#include "cpu/parallel.h"
 #include "cpu/riccati_single.h"
 
 namespace bsqp {
@@ -10,7 +11,7 @@ namespace {
 
 template <class T>
 void RunBackward(const RiccatiBatch<T>& r) {
-#pragma omp parallel
+#pragma omp parallel if (r.n_batch > 1) num_threads(BatchThreads(r.n_batch))
     {
 #pragma omp for schedule(static)
         for (size_t i = 0; i < r.n_batch; ++i) {
@@ -22,7 +23,7 @@ void RunBackward(const RiccatiBatch<T>& r) {
 
 template <class T>
 void RunForward(const RiccatiBatch<T>& r) {
-#pragma omp parallel
+#pragma omp parallel if (r.n_batch > 1) num_threads(BatchThreads(r.n_batch))
     {
 #pragma omp for schedule(static)
         for (size_t i = 0; i < r.n_batch; ++i) {
@@ -34,7 +35,7 @@ void RunForward(const RiccatiBatch<T>& r) {
 
 template <class T>
 void RunBackwardLinear(const RiccatiBatch<T>& r) {
-#pragma omp parallel
+#pragma omp parallel if (r.n_batch > 1) num_threads(BatchThreads(r.n_batch))
     {
 #pragma omp for schedule(static)
         for (size_t i = 0; i < r.n_batch; ++i) {

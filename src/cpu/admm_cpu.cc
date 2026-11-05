@@ -8,6 +8,7 @@
 #include "bsqp/riccati.h"
 #include "common/math_util.h"
 #include "cpu/linalg.h"
+#include "cpu/parallel.h"
 #include "cpu/riccati_single.h"
 
 namespace bsqp {
@@ -325,7 +326,7 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
     const size_t n_h = prob.n_h;
     const size_t n_c = prob.n_c;
 
-#pragma omp parallel
+#pragma omp parallel if (nb > 1) num_threads(BatchThreads(nb))
     {
 #pragma omp for schedule(dynamic)
         for (size_t i = 0; i < nb; ++i) {
