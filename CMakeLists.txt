@@ -1,9 +1,10 @@
-cmake_minimum_required(VERSION 3.22)
+cmake_minimum_required(VERSION 3.24)
 project(bsqp LANGUAGES CXX)
 
 option(BSQP_ENABLE_CUDA "Build the CUDA backend" ON)
 option(BSQP_BUILD_EXAMPLES "Build the examples" ON)
 option(BSQP_BUILD_PYTHON "Build the nanobind Python module" OFF)
+option(BSQP_BUILD_TESTS "Build the doctest tests (fetches doctest and OSQP if not installed)" OFF)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
@@ -61,6 +62,11 @@ if(BSQP_BUILD_EXAMPLES)
       target_link_libraries(${name} PRIVATE bsqp_cuda)
     endforeach()
   endif()
+endif()
+
+if(BSQP_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
 endif()
 
 if(BSQP_BUILD_PYTHON)
