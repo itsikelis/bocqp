@@ -119,7 +119,8 @@ void BindRiccati(nb::module_& m) {
     cls.def_prop_rw(
            "gamma",
            [](const RiccatiHandle& h) {
-               return h.Visit([](auto& r) { return double(r.gamma); });
+               return h.Visit(
+                   [](auto& r) { return static_cast<double>(r.gamma); });
            },
            [](RiccatiHandle& h, double v) {
                h.Visit([v](auto& r) { r.gamma = decltype(r.gamma)(v); });
@@ -128,7 +129,8 @@ void BindRiccati(nb::module_& m) {
         .def_prop_rw(
             "eps",
             [](const RiccatiHandle& h) {
-                return h.Visit([](auto& r) { return double(r.eps); });
+                return h.Visit(
+                    [](auto& r) { return static_cast<double>(r.eps); });
             },
             [](RiccatiHandle& h, double v) {
                 h.Visit([v](auto& r) { r.eps = decltype(r.eps)(v); });

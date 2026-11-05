@@ -104,15 +104,15 @@ void FreeRiccatiCuda(RiccatiBatch<T>& r) {
     });
 }
 
-#define BSQP_INST(T)                                                        \
-    template void RiccatiBackwardBatch<T>(const RiccatiBatch<T>&,           \
-                                          cudaStream_t);                    \
-    template void RiccatiForwardBatch<T>(const RiccatiBatch<T>&,            \
-                                         cudaStream_t);                     \
-    template void RiccatiBackwardLinearBatch<T>(const RiccatiBatch<T>&,     \
-                                                cudaStream_t);              \
-    template RiccatiBatch<T> MakeRiccatiCuda<T>(size_t, size_t, size_t,     \
-                                                size_t, size_t);            \
+#define BSQP_INST(T)                                                    \
+    template void RiccatiBackwardBatch<T>(const RiccatiBatch<T>&,       \
+                                          cudaStream_t);                \
+    template void RiccatiForwardBatch<T>(const RiccatiBatch<T>&,        \
+                                         cudaStream_t);                 \
+    template void RiccatiBackwardLinearBatch<T>(const RiccatiBatch<T>&, \
+                                                cudaStream_t);          \
+    template RiccatiBatch<T> MakeRiccatiCuda<T>(size_t, size_t, size_t, \
+                                                size_t, size_t);        \
     template void FreeRiccatiCuda<T>(RiccatiBatch<T>&);
 BSQP_INST(float)
 BSQP_INST(double)

@@ -47,8 +47,8 @@ std::vector<T> Download(const T* device, size_t size) {
 int main() {
     // n_batch double integrators that differ only in their initial position,
     // spread over [-2, 2]. Every array is row-major [n_batch, stage, ...].
-    constexpr size_t n_batch = 64, horizon = 59, n_x = 2, n_u = 1, n_c = 2;
-    constexpr double dt = 0.1, u_max = 1.0, v_max = 0.5;
+    const size_t n_batch = 64, horizon = 59, n_x = 2, n_u = 1, n_c = 2;
+    const double dt = 0.1, u_max = 1.0, v_max = 0.5;
     const double inf = std::numeric_limits<double>::infinity();
     std::vector<double> x0(n_batch * n_x, 0.0);
     for (size_t i = 0; i < n_batch; ++i)

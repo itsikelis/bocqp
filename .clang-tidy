@@ -1,11 +1,36 @@
----
 # Google C++ naming rules. Math symbols from docs/solver_math.tex (A, B, Q, Ku,
 # Knu, Pk, Rext, ...) are allowed as an exception for variables, parameters
 # and members: an uppercase letter followed by at most four alphanumerics.
-Checks: '-*,readability-identifier-naming'
+#
+# Plus the bugprone, performance and google checks, without:
+#   google-readability-braces-around-statements  single-statement bodies
+#       without braces are allowed by the style guide and used throughout
+#   google-readability-casting  flags T(0)-style conversions on template types;
+#       cpplint already rejects C-style casts on builtin types
+#   bugprone-easily-swappable-parameters  every kernel takes several sizes
+#   bugprone-narrowing-conversions, bugprone-implicit-widening-of-
+#       multiplication-result  int index arithmetic (CUDA thread indices,
+#       per-item offsets), far below the int range
+#   bugprone-throwing-static-initialization  doctest registers its test cases
+#       in static initializers
+#   performance-enum-size  AdmmStatus is int32_t on purpose (the status array)
+Checks: >
+  -*,
+  readability-identifier-naming,
+  bugprone-*,
+  performance-*,
+  google-*,
+  -google-readability-braces-around-statements,
+  -google-readability-casting,
+  -google-readability-todo,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-implicit-widening-of-multiplication-result,
+  -bugprone-throwing-static-initialization,
+  -performance-enum-size
 WarningsAsErrors: '*'
-HeaderFilterRegex: '.*/(include|src|bindings)/.*'
-ExcludeHeaderFilterRegex: '.*/(\.venv|site-packages|build)/.*'
+HeaderFilterRegex: '.*/(include/bsqp|src|bindings|tests)/.*'
+ExcludeHeaderFilterRegex: '.*/(\.venv|site-packages|build|_deps)/.*'
 CheckOptions:
   - { key: readability-identifier-naming.NamespaceCase,              value: lower_case }
   - { key: readability-identifier-naming.ClassCase,                  value: CamelCase  }

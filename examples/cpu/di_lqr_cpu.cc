@@ -19,8 +19,8 @@
 int main() {
     // n_batch double integrators that differ only in their initial position,
     // spread over [-2, 2]. Every array is row-major [n_batch, stage, ...].
-    constexpr size_t n_batch = 64, horizon = 59, n_x = 2, n_u = 1;
-    constexpr double dt = 0.1;
+    const size_t n_batch = 64, horizon = 59, n_x = 2, n_u = 1;
+    const double dt = 0.1;
     std::vector<double> x0(n_batch * n_x, 0.0);
     for (size_t i = 0; i < n_batch; ++i)
         x0[i * n_x + 0] = -2.0 + 4.0 * i / (n_batch - 1);

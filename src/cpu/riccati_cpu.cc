@@ -95,12 +95,12 @@ void FreeRiccatiCpu(RiccatiBatch<T>& r) {
     });
 }
 
-#define BSQP_INST(T)                                                       \
-    template void RiccatiBackwardBatch<T>(const RiccatiBatch<T>&);         \
-    template void RiccatiForwardBatch<T>(const RiccatiBatch<T>&);          \
-    template void RiccatiBackwardLinearBatch<T>(const RiccatiBatch<T>&);   \
-    template RiccatiBatch<T> MakeRiccatiCpu<T>(size_t, size_t, size_t,     \
-                                               size_t, size_t);            \
+#define BSQP_INST(T)                                                           \
+    template void RiccatiBackwardBatch<T>(const RiccatiBatch<T>&);             \
+    template void RiccatiForwardBatch<T>(const RiccatiBatch<T>&);              \
+    template void RiccatiBackwardLinearBatch<T>(const RiccatiBatch<T>&);       \
+    template RiccatiBatch<T> MakeRiccatiCpu<T>(size_t, size_t, size_t, size_t, \
+                                               size_t);                        \
     template void FreeRiccatiCpu<T>(RiccatiBatch<T>&);
 
 BSQP_INST(float)

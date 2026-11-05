@@ -23,8 +23,8 @@
 int main() {
     // n_batch double integrators that differ only in their initial position,
     // spread over [-2, 2]. Every array is row-major [n_batch, stage, ...].
-    constexpr size_t n_batch = 64, horizon = 59, n_x = 2, n_u = 1, n_c = 2;
-    constexpr double dt = 0.1, u_max = 1.0, v_max = 0.5;
+    const size_t n_batch = 64, horizon = 59, n_x = 2, n_u = 1, n_c = 2;
+    const double dt = 0.1, u_max = 1.0, v_max = 0.5;
     const double inf = std::numeric_limits<double>::infinity();
     std::vector<double> x0(n_batch * n_x, 0.0);
     for (size_t i = 0; i < n_batch; ++i)
@@ -42,8 +42,17 @@ int main() {
     //   row 1: |v_k| <= v_max (M picks the velocity)
     bsqp::AdmmProblemBatched<double> prob =
         bsqp::MakeAdmmCpu<double>(n_batch, horizon, n_x, n_u, n_c);
-    double *A = prob.A, *B = prob.B, *b = prob.b, *Q = prob.Q, *R = prob.R,
-           *M = prob.M, *N = prob.N, *lb = prob.lb, *ub = prob.ub;
+
+    double* A = prob.A;
+    double* B = prob.B;
+    double* b = prob.b;
+    double* Q = prob.Q;
+    double* R = prob.R;
+    double* M = prob.M;
+    double* N = prob.N;
+    double* lb = prob.lb;
+    double* ub = prob.ub;
+
     for (size_t i = 0; i < n_batch; ++i) {
         for (size_t k = 0; k < horizon; ++k) {
             const size_t ik = i * horizon + k;
