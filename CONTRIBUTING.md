@@ -53,23 +53,6 @@ solvers agree at the same accuracy. The CUDA tests are plain host C++: they
 drive the CUDA backend through its host API, so doctest never goes through
 nvcc.
 
-### In Docker
-
-`scripts/docker.sh` runs commands in a container with the toolchain
-(`docker/Dockerfile`: CUDA 13.3, CMake, Ninja, Eigen 3.4) and the repository
-mounted at `/src`. It needs the NVIDIA Container Toolkit for `--gpus all`.
-
-```sh
-scripts/docker.sh                            # configure + build into build/docker
-scripts/docker.sh build/docker/di_admm_cpu   # run a binary
-scripts/docker.sh bash                       # shell in the container
-scripts/docker.sh bash -c "cmake -S . -B build/docker -G Ninja -DBOCQP_BUILD_TESTS=ON \
-  && cmake --build build/docker && build/docker/tests/bocqp_tests"
-```
-
-Rebuild the image after changing the Dockerfile with
-`docker build -t bocqp-dev docker`.
-
 ## Python package
 
 `pyproject.toml` builds the `bocqp` package (`python/bocqp`, with the nanobind
