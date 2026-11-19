@@ -1,11 +1,11 @@
 #include <stdexcept>
 #include <type_traits>
 
-#include "bsqp/riccati.h"
+#include "bocqp/riccati.h"
 #include "cpu/parallel.h"
 #include "cpu/riccati_single.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace cpu {
 namespace {
 
@@ -96,7 +96,7 @@ void FreeRiccatiCpu(RiccatiBatch<T>& r) {
     });
 }
 
-#define BSQP_INST(T)                                                           \
+#define BOCQP_INST(T)                                                          \
     template void RiccatiBackwardBatch<T>(const RiccatiBatch<T>&);             \
     template void RiccatiForwardBatch<T>(const RiccatiBatch<T>&);              \
     template void RiccatiBackwardLinearBatch<T>(const RiccatiBatch<T>&);       \
@@ -104,8 +104,8 @@ void FreeRiccatiCpu(RiccatiBatch<T>& r) {
                                                size_t);                        \
     template void FreeRiccatiCpu<T>(RiccatiBatch<T>&);
 
-BSQP_INST(float)
-BSQP_INST(double)
-#undef BSQP_INST
+BOCQP_INST(float)
+BOCQP_INST(double)
+#undef BOCQP_INST
 
-}  // namespace bsqp
+}  // namespace bocqp

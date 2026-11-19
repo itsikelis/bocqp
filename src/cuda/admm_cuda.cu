@@ -2,13 +2,13 @@
 #include <stdexcept>
 #include <type_traits>
 
-#include "bsqp/admm.h"
+#include "bocqp/admm.h"
 #include "common/math_util.h"
 #include "cuda/launch.cuh"
 #include "cuda/linalg.cuh"
 #include "cuda/riccati_single.cuh"
 
-namespace bsqp {
+namespace bocqp {
 namespace cuda {
 namespace {
 
@@ -104,8 +104,8 @@ __device__ void AugmentQuadratic(const AdmmParameters<T>& params,
     __syncthreads();
 }
 
-// q_c = q + M^T g - sigma dx_prev
-// r_c = r + N^T g - sigma du_prev
+// q_c = q + M^T g - sigma x_prev
+// r_c = r + N^T g - sigma u_prev
 // g = ksi - rho z per row [horizon+1, n_c], read from the scratch buffer
 // prob.tmp (the caller fills it and syncs).
 template <class T>
@@ -120,14 +120,14 @@ __device__ void AugmentLinear(const AdmmParameters<T>& params,
     for (int idx = threadIdx.x; idx < (horizon + 1) * n_x; idx += blockDim.x) {
         const int k = idx / n_x, a = idx % n_x;
         const T* Mk = prob.M + k * sz_cx;
-        T s = prob.q[idx] - sigma * prob.dx_prev[idx];
+        T s = prob.q[idx] - sigma * prob.x_prev[idx];
         for (int j = 0; j < n_c; ++j) s += Mk[j * n_x + a] * g[k * n_c + j];
         prob.qc[idx] = s;
     }
     for (int idx = threadIdx.x; idx < horizon * n_u; idx += blockDim.x) {
         const int k = idx / n_u, a = idx % n_u;
         const T* Nk = prob.N + k * sz_cu;
-        T s = prob.r[idx] - sigma * prob.du_prev[idx];
+        T s = prob.r[idx] - sigma * prob.u_prev[idx];
         for (int j = 0; j < n_c; ++j) s += Nk[j * n_u + a] * g[k * n_c + j];
         prob.rc[idx] = s;
     }
@@ -144,7 +144,7 @@ __device__ void Relax(T a, int len, T* x, T* x_prev) {
     }
 }
 
-// out_k = M_k dx_k + N_k du_k at the current (prob.dx, prob.du), without the
+// out_k = M_k x_k + N_k u_k at the current (prob.x, prob.u), without the
 // offset n (terminal stage: M only). out [horizon+1, n_c], usually the scratch
 // buffer prob.tmp.
 template <class T>
@@ -158,19 +158,19 @@ __device__ void ConstraintEval(const AdmmProblemItem<T>& prob, T* out) {
         const int k = idx / n_c;
         const T* Mrow = prob.M + static_cast<size_t>(idx) * n_x;
         T s = T(0);
-        for (int a = 0; a < n_x; ++a) s += Mrow[a] * prob.dx[k * n_x + a];
+        for (int a = 0; a < n_x; ++a) s += Mrow[a] * prob.x[k * n_x + a];
         if (k < horizon) {
             const T* Nrow = prob.N + static_cast<size_t>(idx) * n_u;
-            for (int a = 0; a < n_u; ++a) s += Nrow[a] * prob.du[k * n_u + a];
+            for (int a = 0; a < n_u; ++a) s += Nrow[a] * prob.u[k * n_u + a];
         }
         out[idx] = s;
     }
     __syncthreads();
 }
 
-// Steps 4-5: relaxation of dx, du and of the multipliers mu, nu against their
+// Steps 4-5: relaxation of x, u and of the multipliers mu, nu against their
 // *_prev buffers (which then hold the relaxed values), z projection onto
-// [lb - n, ub - n], ksi update. w = M dx + N du at the unrelaxed iterate
+// [lb - n, ub - n], ksi update. w = M x + N u at the unrelaxed iterate
 // (ConstraintEval), so zhat = alpha w + (1 - alpha) z_prev is the relaxed one.
 template <class T>
 __device__ void AdmmProjectUpdate(const AdmmParameters<T>& params,
@@ -181,8 +181,8 @@ __device__ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     const int n_rows = (horizon + 1) * prob.n_c, n_h = prob.n_h;
     const T a = params.alpha;
 
-    Relax(a, (horizon + 1) * n_x, prob.dx, prob.dx_prev);
-    Relax(a, horizon * n_u, prob.du, prob.du_prev);
+    Relax(a, (horizon + 1) * n_x, prob.x, prob.x_prev);
+    Relax(a, horizon * n_u, prob.u, prob.u_prev);
     Relax(a, (horizon + 1) * n_x, prob.mu, prob.mu_prev);
     Relax(a, horizon * n_h, prob.nu, prob.nu_prev);
 
@@ -198,13 +198,13 @@ __device__ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     __syncthreads();
 }
 
-// Stationarity of the original QP at the (dx, du) of `prob`, with dynamics
-// multipliers mu, equality multipliers nu and inequality multipliers xi = ksi
+// Stationarity of the original QP at the (x, u) of `prob`, with dynamics
+// multipliers mu, equality multipliers nu and inequality multipliers ksi
 // (block-reduced, NaN -> inf):
-//   x rows (k >= 1): Q dx + S^T du + q - mu_k + A^T mu_{k+1} + M^T xi (+ C^T
-//   nu) u rows:          (R + gamma I) du + S dx + r + B^T mu_{k+1} + N^T xi (+
+//   x rows (k >= 1): Q x + S^T u + q - mu_k + A^T mu_{k+1} + M^T ksi (+ C^T
+//   nu) u rows:          (R + gamma I) u + S x + r + B^T mu_{k+1} + N^T ksi (+
 //   D^T nu)
-// (no S, A, C terms at the terminal stage; dx_0 is fixed so its rows are
+// (no S, A, C terms at the terminal stage; x_0 is fixed so its rows are
 // skipped).
 template <class T>
 __device__ Stationarity<T> CalculateStationarity(
@@ -224,11 +224,11 @@ __device__ Stationarity<T> CalculateStationarity(
     const size_t sz_hx = static_cast<size_t>(n_h) * n_x;
     const size_t sz_hu = static_cast<size_t>(n_h) * n_u;
 
-    const T* dx = prob.dx;
-    const T* du = prob.du;
+    const T* x = prob.x;
+    const T* u = prob.u;
     const T* mu = prob.mu;
     const T* nu = prob.nu;
-    const T* xi = prob.ksi;
+    const T* ksi = prob.ksi;
 
     T rmax = T(0), nmax = T(0);
     for (int idx = threadIdx.x; idx < (horizon + 1) * n_xu; idx += blockDim.x) {
@@ -239,14 +239,14 @@ __device__ Stationarity<T> CalculateStationarity(
             if (k == 0) continue;
             const int a = col;
             for (int j = 0; j < n_x; ++j)
-                hx += prob.Q[k * sz_xx + a * n_x + j] * dx[k * n_x + j];
+                hx += prob.Q[k * sz_xx + a * n_x + j] * x[k * n_x + j];
             lin = prob.q[k * n_x + a];
             ay = -mu[k * n_x + a];
             for (int j = 0; j < n_c; ++j)
-                ay += prob.M[k * sz_cx + j * n_x + a] * xi[k * n_c + j];
+                ay += prob.M[k * sz_cx + j * n_x + a] * ksi[k * n_c + j];
             if (!last) {
                 for (int j = 0; j < n_u; ++j)
-                    hx += prob.S[k * sz_ux + j * n_x + a] * du[k * n_u + j];
+                    hx += prob.S[k * sz_ux + j * n_x + a] * u[k * n_u + j];
                 for (int j = 0; j < n_x; ++j)
                     ay +=
                         prob.A[k * sz_xx + j * n_x + a] * mu[(k + 1) * n_x + j];
@@ -259,15 +259,15 @@ __device__ Stationarity<T> CalculateStationarity(
             if (last) continue;
             const int a = col - n_x;
             for (int j = 0; j < n_u; ++j)
-                hx += prob.R[k * sz_uu + a * n_u + j] * du[k * n_u + j];
-            hx += params.riccati_gamma * du[k * n_u + a];
+                hx += prob.R[k * sz_uu + a * n_u + j] * u[k * n_u + j];
+            hx += params.riccati_gamma * u[k * n_u + a];
             for (int j = 0; j < n_x; ++j)
-                hx += prob.S[k * sz_ux + a * n_x + j] * dx[k * n_x + j];
+                hx += prob.S[k * sz_ux + a * n_x + j] * x[k * n_x + j];
             lin = prob.r[k * n_u + a];
             for (int j = 0; j < n_x; ++j)
                 ay += prob.B[k * sz_xu + j * n_u + a] * mu[(k + 1) * n_x + j];
             for (int j = 0; j < n_c; ++j)
-                ay += prob.N[k * sz_cu + j * n_u + a] * xi[k * n_c + j];
+                ay += prob.N[k * sz_cu + j * n_u + a] * ksi[k * n_c + j];
             if (n_h > 0) {
                 for (int j = 0; j < n_h; ++j)
                     ay += prob.D[k * sz_hu + j * n_u + a] * nu[k * n_h + j];
@@ -281,7 +281,7 @@ __device__ Stationarity<T> CalculateStationarity(
 }
 
 // Step 6 at the relaxed iterate (Residuals has the definitions). Overwrites the
-// scratch buffer prob.tmp with M dx + N du. Block-uniform result.
+// scratch buffer prob.tmp with M x + N u. Block-uniform result.
 template <class T>
 __device__ Residuals<T> CalculateResiduals(const AdmmParameters<T>& params,
                                            const AdmmProblemItem<T>& prob) {
@@ -310,16 +310,16 @@ __device__ void AdmmActiveSet(const AdmmParameters<T>& params,
                               const AdmmProblemItem<T>& prob) {
     const int n_rows = (prob.horizon + 1) * prob.n_c;
     const T* z = prob.z;
-    const T* xi = prob.ksi;
+    const T* ksi = prob.ksi;
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
         const T lo = prob.lb[idx] - prob.n[idx],
                 hi = prob.ub[idx] - prob.n[idx];
         int8_t a = 0;
         if (prob.lb[idx] == prob.ub[idx])
-            a = xi[idx] >= T(0) ? 1 : -1;
-        else if (z[idx] == hi && xi[idx] > params.active_tol)
+            a = ksi[idx] >= T(0) ? 1 : -1;
+        else if (z[idx] == hi && ksi[idx] > params.active_tol)
             a = 1;
-        else if (z[idx] == lo && xi[idx] < -params.active_tol)
+        else if (z[idx] == lo && ksi[idx] < -params.active_tol)
             a = -1;
         prob.active[idx] = a;
     }
@@ -344,12 +344,12 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
     // -------------- //
     const AdmmProblemItem<T> prob_i = prob.Item(i);
 
-    // Update dx, du, mu, nu_prev buffers (the warm start is the first proximal
+    // Update x, u, mu, nu_prev buffers (the warm start is the first proximal
     // point); RowRho's barrier publishes them.
     for (int idx = threadIdx.x; idx < (horizon + 1) * n_x; idx += blockDim.x)
-        prob_i.dx_prev[idx] = prob_i.dx[idx];
+        prob_i.x_prev[idx] = prob_i.x[idx];
     for (int idx = threadIdx.x; idx < horizon * n_u; idx += blockDim.x)
-        prob_i.du_prev[idx] = prob_i.du[idx];
+        prob_i.u_prev[idx] = prob_i.u[idx];
     for (int idx = threadIdx.x; idx < (horizon + 1) * n_x; idx += blockDim.x)
         prob_i.mu_prev[idx] = prob_i.mu[idx];
     for (int idx = threadIdx.x; idx < horizon * n_h; idx += blockDim.x)
@@ -369,7 +369,7 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
     Residuals<T> res{T(INFINITY), T(INFINITY), T(0), T(0)};
 
     // Initialize Riccati object: a view of the prob_i buffers, so it sees every
-    // in-place update of the augmented cost (Qc..Sc) and writes dx, du, mu, nu
+    // in-place update of the augmented cost (Qc..Sc) and writes x, u, mu, nu
     // in place.
     const RiccatiItem<T> riccati_i = MakeRiccati(params, prob_i);
 
@@ -391,7 +391,7 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
         }
         __syncthreads();
 
-        // Linear terms (qc, rc) from tmp, dx_prev, du_prev
+        // Linear terms (qc, rc) from tmp, x_prev, u_prev
         AugmentLinear(params, prob_i);
 
         // 3: inner LQR
@@ -403,7 +403,7 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
         rho_changed = false;
         RiccatiForwardItem<T>(riccati_i);
 
-        // 4-5. Scratch: tmp = M dx + N du at the new iterate, consumed by the
+        // 4-5. Scratch: tmp = M x + N u at the new iterate, consumed by the
         // relaxation / z projection / ksi update
         ConstraintEval(prob_i, prob_i.tmp);
         AdmmProjectUpdate(params, prob_i, prob_i.tmp);
@@ -444,7 +444,7 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
     // -------- //
     // FINALIZE //
     // -------- //
-    // rho, rho_bar, dx, du, mu, nu, ksi and z are already in prob_i.
+    // rho, rho_bar, x, u, mu, nu, ksi and z are already in prob_i.
     AdmmActiveSet(params, prob_i);
     if (threadIdx.x == 0) {
         *prob_i.iters = it > params.max_iter ? params.max_iter : it;
@@ -519,14 +519,14 @@ void FreeAdmmCuda(AdmmProblemBatched<T>& p) {
     });
 }
 
-#define BSQP_INST(T)                                                        \
+#define BOCQP_INST(T)                                                       \
     template void Admm<T>(const AdmmParameters<T>&,                         \
                           const AdmmProblemBatched<T>&, cudaStream_t);      \
     template AdmmProblemBatched<T> MakeAdmmCuda<T>(size_t, size_t, size_t,  \
                                                    size_t, size_t, size_t); \
     template void FreeAdmmCuda<T>(AdmmProblemBatched<T>&);
-BSQP_INST(float)
-BSQP_INST(double)
-#undef BSQP_INST
+BOCQP_INST(float)
+BOCQP_INST(double)
+#undef BOCQP_INST
 
-}  // namespace bsqp
+}  // namespace bocqp

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs a command inside the bsqp build container, with the repository
+# Runs a command inside the bocqp build container, with the repository
 # mounted at /src and the GPU passed through. Without arguments it configures
 # and builds into build/docker. The image is built on first use.
 #
@@ -9,7 +9,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-image="bsqp-dev"
+image="bocqp-dev"
 
 if ! docker image inspect "${image}" > /dev/null 2>&1; then
   docker build -t "${image}" "${root}/docker"

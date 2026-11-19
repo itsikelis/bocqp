@@ -3,9 +3,9 @@ requires = ["scikit-build-core>=0.10", "nanobind>=2.0"]
 build-backend = "scikit_build_core.build"
 
 [project]
-name = "bsqp"
+name = "bocqp"
 version = "0.1.0"
-description = "Batched SQP optimal control (Riccati/LQR and ADMM kernels)"
+description = "Batched optimal control QP solver (Riccati/LQR and ADMM kernels)"
 requires-python = ">=3.10"
 # torch is used by the Python wrapper only; the C++ extension speaks DLPack.
 # numpy (dev) only silences the warning torch prints when it is missing.
@@ -24,14 +24,14 @@ dev = [
 ]
 
 [tool.scikit-build]
-wheel.packages = ["python/bsqp"]
+wheel.packages = ["python/bocqp"]
 build-dir = "build/{wheel_tag}"
 cmake.build-type = "Release"
 ninja.make-fallback = false
 
 [tool.scikit-build.cmake.define]
-BSQP_BUILD_PYTHON = "ON"
-BSQP_BUILD_EXAMPLES = "OFF"
+BOCQP_BUILD_PYTHON = "ON"
+BOCQP_BUILD_EXAMPLES = "OFF"
 
 [tool.uv]
 # Rebuild the extension whenever native sources change.
@@ -72,7 +72,7 @@ convention = "google"
 
 [tool.ruff.lint.isort]
 force-single-line = true
-known-first-party = ["bsqp"]
+known-first-party = ["bocqp"]
 
 [tool.ruff.lint.per-file-ignores]
 "examples/*" = ["D1"]

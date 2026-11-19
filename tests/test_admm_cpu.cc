@@ -1,6 +1,6 @@
 // Admm on the CPU over the random batches of kCases: every item must reach
-// kSolved with dx, du matching the OSQP solution of the same problem, and the
-// solution in the AdmmProblem (dx, du, mu, nu, ksi) must meet the KKT
+// kSolved with x, u matching the OSQP solution of the same problem, and the
+// solution in the AdmmProblem (x, u, mu, nu, ksi) must meet the KKT
 // conditions.
 #include <cstdint>
 #include <string>
@@ -12,7 +12,7 @@
 #include "tests/random_problem.h"
 #include "tests/solve_osqp.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace test {
 namespace {
 
@@ -35,10 +35,10 @@ TEST_CASE_TEMPLATE("Admm CPU vs OSQP", T, float, double) {
             INFO("item " << i);
             REQUIRE(ref.status[i] == OSQP_SOLVED);
             CHECK(prob.status[i] == static_cast<int32_t>(AdmmStatus::kSolved));
-            CHECK(MaxRelDiff(prob.dx + i * (H + 1) * n_x,
-                             &ref.dx[i * (H + 1) * n_x],
+            CHECK(MaxRelDiff(prob.x + i * (H + 1) * n_x,
+                             &ref.x[i * (H + 1) * n_x],
                              (H + 1) * n_x) <= Tolerance<T>::kOsqp);
-            CHECK(MaxRelDiff(prob.du + i * H * n_u, &ref.du[i * H * n_u],
+            CHECK(MaxRelDiff(prob.u + i * H * n_u, &ref.u[i * H * n_u],
                              H * n_u) <= Tolerance<T>::kOsqp);
         }
         FreeAdmmCpu(prob);
@@ -75,4 +75,4 @@ TEST_CASE_TEMPLATE("Admm CPU KKT", T, float, double) {
 
 }  // namespace
 }  // namespace test
-}  // namespace bsqp
+}  // namespace bocqp

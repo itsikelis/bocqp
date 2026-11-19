@@ -6,14 +6,14 @@
 // The functions take a single-item view, r.Item(i).
 //
 // has_eq = false : typical recursion, Cholesky on R'.
-// has_eq = true  : stage equality constraints C dx + D du + d = 0, LU on R_ext
+// has_eq = true  : stage equality constraints C x + D u + d = 0, LU on R_ext
 // = [R' D^T; D -eps I].
 #include <cstddef>
 
-#include "bsqp/riccati.h"
+#include "bocqp/riccati.h"
 #include "cpu/linalg.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace cpu {
 
 // Backward pass: Ku, ku, P, p (and Knu, knu); keeps the factor of R_ext of
@@ -116,8 +116,8 @@ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
     }
 }
 
-// Forward pass from dx_0 = 0, then mu_k = P_k dx_k + p_k (and nu_k = Knu_k
-// dx_k + knu_k).
+// Forward pass from x_0 = 0, then mu_k = P_k x_k + p_k (and nu_k = Knu_k
+// x_k + knu_k).
 template <class T>
 void RiccatiForwardItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
@@ -132,26 +132,26 @@ void RiccatiForwardItem(const RiccatiItem<T>& r) {
     const size_t sz_ux = static_cast<size_t>(n_u) * n_x;
     const size_t sz_hx = static_cast<size_t>(n_h) * n_x;
 
-    VecMap<T>(r.dx, n_x).setZero();
+    VecMap<T>(r.x, n_x).setZero();
     for (int k = 0; k < horizon; ++k) {
-        VecMap<T> dxk(r.dx + k * n_x, n_x), dxn(r.dx + (k + 1) * n_x, n_x),
-            duk(r.du + k * n_u, n_u);
-        duk = ConstVecMap<T>(r.ku + k * n_u, n_u);
-        duk.noalias() += ConstMatMap<T>(r.Ku + k * sz_ux, n_u, n_x) * dxk;
+        VecMap<T> xk(r.x + k * n_x, n_x), xn(r.x + (k + 1) * n_x, n_x),
+            uk(r.u + k * n_u, n_u);
+        uk = ConstVecMap<T>(r.ku + k * n_u, n_u);
+        uk.noalias() += ConstMatMap<T>(r.Ku + k * sz_ux, n_u, n_x) * xk;
         if (has_eq) {
             VecMap<T> nk(r.nu + k * n_h, n_h);
             nk = ConstVecMap<T>(r.knu + k * n_h, n_h);
-            nk.noalias() += ConstMatMap<T>(r.Knu + k * sz_hx, n_h, n_x) * dxk;
+            nk.noalias() += ConstMatMap<T>(r.Knu + k * sz_hx, n_h, n_x) * xk;
         }
-        dxn = ConstVecMap<T>(r.b + k * n_x, n_x);
-        dxn.noalias() += ConstMatMap<T>(r.A + k * sz_xx, n_x, n_x) * dxk;
-        dxn.noalias() += ConstMatMap<T>(r.B + k * sz_xu, n_x, n_u) * duk;
+        xn = ConstVecMap<T>(r.b + k * n_x, n_x);
+        xn.noalias() += ConstMatMap<T>(r.A + k * sz_xx, n_x, n_x) * xk;
+        xn.noalias() += ConstMatMap<T>(r.B + k * sz_xu, n_x, n_u) * uk;
     }
     for (int k = 0; k <= horizon; ++k) {
         VecMap<T> muk(r.mu + k * n_x, n_x);
         muk = ConstVecMap<T>(r.p + k * n_x, n_x);
         muk.noalias() += ConstMatMap<T>(r.P + k * sz_xx, n_x, n_x) *
-                         ConstVecMap<T>(r.dx + k * n_x, n_x);
+                         ConstVecMap<T>(r.x + k * n_x, n_x);
     }
 }
 
@@ -218,6 +218,6 @@ void RiccatiBackwardLinearItem(const RiccatiItem<T>& r) {
 }
 
 }  // namespace cpu
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // SRC_CPU_RICCATI_SINGLE_H_

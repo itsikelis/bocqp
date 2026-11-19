@@ -3,12 +3,12 @@
 ## Building
 
 ```sh
-cmake -S . -B build -G Ninja      # -DBSQP_ENABLE_CUDA=OFF for a CPU-only build
+cmake -S . -B build -G Ninja      # -DBOCQP_ENABLE_CUDA=OFF for a CPU-only build
 cmake --build build
 ```
 
-This builds the `bsqp_cpu` and `bsqp_cuda` static libraries and the
-examples (`-DBSQP_BUILD_EXAMPLES=OFF` to skip them). It needs CMake 3.24 or
+This builds the `bocqp_cpu` and `bocqp_cuda` static libraries and the
+examples (`-DBOCQP_BUILD_EXAMPLES=OFF` to skip them). It needs CMake 3.24 or
 newer, Eigen 3.4 or newer and OpenMP (see the [README](README.md#requirements)).
 
 ### Tests
@@ -20,12 +20,12 @@ with FetchContent, so the first configure needs network access
 (`-DFETCHCONTENT_TRY_FIND_PACKAGE_MODE=NEVER` always downloads).
 
 ```sh
-cmake -S . -B build -G Ninja -DBSQP_BUILD_TESTS=ON
+cmake -S . -B build -G Ninja -DBOCQP_BUILD_TESTS=ON
 cmake --build build
-./build/tests/bsqp_tests                  # or: ctest --test-dir build --output-on-failure
-./build/tests/bsqp_tests -ltc             # list the test cases
-./build/tests/bsqp_tests -tc="*KKT*"      # run the matching ones ("*CPU*", "*CUDA*<double>", ...)
-./build/tests/bsqp_tests -s               # also print the passing assertions with their values
+./build/tests/bocqp_tests                  # or: ctest --test-dir build --output-on-failure
+./build/tests/bocqp_tests -ltc             # list the test cases
+./build/tests/bocqp_tests -tc="*KKT*"      # run the matching ones ("*CPU*", "*CUDA*<double>", ...)
+./build/tests/bocqp_tests -s               # also print the passing assertions with their values
 ```
 
 ctest runs the whole binary as one test; filter with the binary itself. Every
@@ -33,8 +33,8 @@ test case runs for `float` and `double`, over the batches of `kCases`:
 
 | Test case          | Checks, for every batch item                                         |
 |--------------------|----------------------------------------------------------------------|
-| `Admm CPU vs OSQP` | `kSolved`, and `dx`, `du` match OSQP on the same problem             |
-| `Admm CPU KKT`     | the KKT conditions of the solution (`dx`, `du`, `mu`, `nu`, `ksi`)   |
+| `Admm CPU vs OSQP` | `kSolved`, and `x`, `u` match OSQP on the same problem             |
+| `Admm CPU KKT`     | the KKT conditions of the solution (`x`, `u`, `mu`, `nu`, `ksi`)   |
 | `Admm CUDA ...`    | the same on the GPU; passes with a message when there is no device   |
 
 - `tests/cases.h`: the problem sizes `kCases`
@@ -63,16 +63,16 @@ mounted at `/src`. It needs the NVIDIA Container Toolkit for `--gpus all`.
 scripts/docker.sh                            # configure + build into build/docker
 scripts/docker.sh build/docker/di_admm_cpu   # run a binary
 scripts/docker.sh bash                       # shell in the container
-scripts/docker.sh bash -c "cmake -S . -B build/docker -G Ninja -DBSQP_BUILD_TESTS=ON \
-  && cmake --build build/docker && build/docker/tests/bsqp_tests"
+scripts/docker.sh bash -c "cmake -S . -B build/docker -G Ninja -DBOCQP_BUILD_TESTS=ON \
+  && cmake --build build/docker && build/docker/tests/bocqp_tests"
 ```
 
 Rebuild the image after changing the Dockerfile with
-`docker build -t bsqp-dev docker`.
+`docker build -t bocqp-dev docker`.
 
 ## Python package
 
-`pyproject.toml` builds the `bsqp` package (`python/bsqp`, with the nanobind
+`pyproject.toml` builds the `bocqp` package (`python/bocqp`, with the nanobind
 extension from `bindings/`) through scikit-build-core. With
 [uv](https://docs.astral.sh/uv/):
 
@@ -83,10 +83,10 @@ uv run examples/python/di_admm.py --device cuda --dtype float32
 
 uv rebuilds the extension when files in `bindings/`, `src/` or `include/`
 change. For a CPU-only build pass
-`--config-settings=cmake.define.BSQP_ENABLE_CUDA=OFF` (or build with plain
-CMake: `-DBSQP_BUILD_PYTHON=ON -DPython_EXECUTABLE=.venv/bin/python`).
+`--config-settings=cmake.define.BOCQP_ENABLE_CUDA=OFF` (or build with plain
+CMake: `-DBOCQP_BUILD_PYTHON=ON -DPython_EXECUTABLE=.venv/bin/python`).
 
-`python/bsqp/solve.py` follows the C++ API: `MakeRiccati` / `MakeAdmmProblem`
+`python/bocqp/solve.py` follows the C++ API: `MakeRiccati` / `MakeAdmmProblem`
 allocate a batch (the factories, with `device` and `dtype` in place of the
 Cpu/Cuda and float/double variants) whose arrays are torch tensors viewing the
 C++ memory; fill them in place and call `RiccatiBackwardBatched`,

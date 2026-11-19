@@ -10,16 +10,16 @@ build="${root}/build/tidy"
 tidy="${CLANG_TIDY:-clang-tidy}"
 python="${PYTHON:-python3}"
 
-py_args=(-DBSQP_BUILD_PYTHON=OFF)
+py_args=(-DBOCQP_BUILD_PYTHON=OFF)
 cc_pathspec=('*.cc' ':!bindings/*')
 if "${python}" -c "import nanobind" 2> /dev/null; then
-  py_args=(-DBSQP_BUILD_PYTHON=ON
+  py_args=(-DBOCQP_BUILD_PYTHON=ON
            -DPython_EXECUTABLE="$(command -v "${python}")")
   cc_pathspec=('*.cc')
 fi
 
 cmake -S "${root}" -B "${build}" -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
-  -DBSQP_BUILD_TESTS=ON "${py_args[@]}" "$@" > /dev/null
+  -DBOCQP_BUILD_TESTS=ON "${py_args[@]}" "$@" > /dev/null
 
 cd "${root}"
 mapfile -t cc_files < <(git ls-files "${cc_pathspec[@]}")
@@ -35,7 +35,7 @@ if [[ ${#cu_files[@]} -gt 0 ]]; then
   # than clang knows about.
   cuda_path="${CUDA_PATH:-$(dirname "$(dirname "$(command -v nvcc)")")}"
   cuda_args=(-x cuda --cuda-host-only --cuda-path="${cuda_path}"
-             -Wno-unknown-cuda-version -std=c++17 -DBSQP_HAVE_CUDA
+             -Wno-unknown-cuda-version -std=c++17 -DBOCQP_HAVE_CUDA
              -I"${root}/include" -I"${root}/src")
   for f in "${cu_files[@]}"; do
     "${tidy}" --quiet "${f}" -- "${cuda_args[@]}" || status=1

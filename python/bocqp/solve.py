@@ -1,4 +1,4 @@
-"""The bsqp API, as in the C++ examples: build once, then solve in a loop.
+"""The bocqp API, as in the C++ examples: build once, then solve in a loop.
 
 MakeRiccati / MakeAdmmProblem allocate every array of the problem, its
 solution and the solver state once, on the CPU or a CUDA device, in float32
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import torch
 
-from . import _bsqp
+from . import _bocqp
 
 _DTYPES = {torch.float32: True, torch.float64: False}
 
@@ -28,8 +28,8 @@ def _target(dtype: torch.dtype, device) -> tuple[bool, bool, int]:
         return _DTYPES[dtype], False, 0
     if device.type != "cuda":
         raise ValueError(f"unsupported device {device}")
-    if not _bsqp.has_cuda:
-        raise RuntimeError("bsqp was built without CUDA support")
+    if not _bocqp.has_cuda:
+        raise RuntimeError("bocqp was built without CUDA support")
     index = (
         torch.cuda.current_device() if device.index is None else device.index
     )
@@ -54,14 +54,16 @@ def MakeRiccati(  # noqa: N802
     *,
     dtype: torch.dtype = torch.float64,
     device: torch.device | str = "cpu",
-) -> _bsqp.Riccati:
+) -> _bocqp.Riccati:
     """Allocates a zero-initialized batched LQR (MakeRiccatiCpu / Cuda).
 
-    n_h > 0 adds the stage equalities C dx + D du + d = 0 (n_h <= n_u).
+    n_h > 0 adds the stage equalities C x + D u + d = 0 (n_h <= n_u).
     gamma and eps are attributes of the result.
     """
     f32, cuda, index = _target(dtype, device)
-    return _bsqp.make_riccati(n_batch, horizon, n_x, n_u, n_h, f32, cuda, index)
+    return _bocqp.make_riccati(
+        n_batch, horizon, n_x, n_u, n_h, f32, cuda, index
+    )
 
 
 def MakeAdmmProblem(  # noqa: N802
@@ -74,46 +76,46 @@ def MakeAdmmProblem(  # noqa: N802
     *,
     dtype: torch.dtype = torch.float64,
     device: torch.device | str = "cpu",
-) -> _bsqp.AdmmProblem:
+) -> _bocqp.AdmmProblem:
     """Allocates a zero-initialized batched ADMM problem (MakeAdmmCpu / Cuda).
 
-    The zeros are a cold start: dx, du, mu, nu, ksi and z are read on entry
+    The zeros are a cold start: x, u, mu, nu, ksi and z are read on entry
     as the warm start, and rho_bar <= 0 means "start from params.rho_init".
     """
     f32, cuda, index = _target(dtype, device)
-    return _bsqp.make_admm_problem(
+    return _bocqp.make_admm_problem(
         n_batch, horizon, n_x, n_u, n_c, n_h, f32, cuda, index
     )
 
 
 def RiccatiBackwardBatched(  # noqa: N802
-    r: _bsqp.Riccati, stream: int | None = None
+    r: _bocqp.Riccati, stream: int | None = None
 ) -> None:
     """Backward pass (RiccatiBackwardBatch): writes Ku, ku, P, p (Knu, knu).
 
     On CUDA it runs asynchronously on `stream` (a cudaStream_t), by default
     torch's current stream of the object's device.
     """
-    _bsqp.riccati_backward_batch(r, _stream(r, stream))
+    _bocqp.riccati_backward_batch(r, _stream(r, stream))
 
 
 def RiccatiForwardBatched(  # noqa: N802
-    r: _bsqp.Riccati, stream: int | None = None
+    r: _bocqp.Riccati, stream: int | None = None
 ) -> None:
-    """Forward pass (RiccatiForwardBatch): writes dx, du, mu (nu).
+    """Forward pass (RiccatiForwardBatch): writes x, u, mu (nu).
 
     Same stream rules as RiccatiBackwardBatched.
     """
-    _bsqp.riccati_forward_batch(r, _stream(r, stream))
+    _bocqp.riccati_forward_batch(r, _stream(r, stream))
 
 
 def AdmmBatched(  # noqa: N802
-    params: _bsqp.AdmmParameters,
-    prob: _bsqp.AdmmProblem,
+    params: _bocqp.AdmmParameters,
+    prob: _bocqp.AdmmProblem,
     stream: int | None = None,
 ) -> None:
     """Batched ADMM on `prob` in place (Admm).
 
     Same stream rules as RiccatiBackwardBatched.
     """
-    _bsqp.admm_batch(params, prob, _stream(prob, stream))
+    _bocqp.admm_batch(params, prob, _stream(prob, stream))

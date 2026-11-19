@@ -2,7 +2,7 @@
 // device and solved with Admm.
 //
 // Build (one command) and run from the repository root:
-//   nvcc -std=c++17 -O2 -arch=native -DBSQP_HAVE_CUDA -Iinclude -Isrc
+//   nvcc -std=c++17 -O2 -arch=native -DBOCQP_HAVE_CUDA -Iinclude -Isrc
 //       examples/cuda/di_admm_cuda.cu src/cuda/admm_cuda.cu
 //       -o build/di_admm_cuda
 //   ./build/di_admm_cuda
@@ -17,7 +17,7 @@
 
 #include <cuda_runtime.h>
 
-#include "bsqp/admm.h"
+#include "bocqp/admm.h"
 
 #define CUDA_CHECK(call)                                                    \
     do {                                                                    \
@@ -62,7 +62,7 @@ int main() {
     std::vector<double> R(n_batch * horizon * n_u * n_u),
         r(n_batch * horizon * n_u, 0.0);
     std::vector<double> S(n_batch * horizon * n_u * n_x, 0.0);
-    // Inequalities lb <= M dx + N du + n <= ub, n_c = 2 rows per stage:
+    // Inequalities lb <= M x + N u + n <= ub, n_c = 2 rows per stage:
     //   row 0: |u_k| <= u_max (N picks u; unbounded at the terminal stage,
     //          which has no control)
     //   row 1: |v_k| <= v_max (M picks the velocity)
@@ -95,8 +95,8 @@ int main() {
             lb[ik * n_c + 1] = -v_max;
             ub[ik * n_c + 1] = v_max;
         }
-        // dx_0 is fixed to 0, so the initial state enters through b_0:
-        // dx_1 = A x0 + B du_0.
+        // x_0 is fixed to 0, so the initial state enters through b_0:
+        // x_1 = A x0 + B u_0.
         const double* A0 = &A[i * horizon * n_x * n_x];
         const double* x0i = &x0[i * n_x];
         b[i * horizon * n_x + 0] = A0[0] * x0i[0] + A0[1] * x0i[1];
@@ -105,10 +105,10 @@ int main() {
 
     // Allocates every array of the batch (problem, solution and solver state)
     // in device memory, zero-initialized, and copies the problem there. The
-    // zeros are also a cold start: dx, du, mu, ksi and z are read on entry as
+    // zeros are also a cold start: x, u, mu, ksi and z are read on entry as
     // the warm start, and rho_bar <= 0 means "start from params.rho_init".
-    bsqp::AdmmProblemBatched<double> prob =
-        bsqp::MakeAdmmCuda<double>(n_batch, horizon, n_x, n_u, n_c);
+    bocqp::AdmmProblemBatched<double> prob =
+        bocqp::MakeAdmmCuda<double>(n_batch, horizon, n_x, n_u, n_c);
     Upload(prob.A, A);
     Upload(prob.B, B);
     Upload(prob.b, b);
@@ -125,24 +125,24 @@ int main() {
 
     // Default parameters with tighter tolerances. The parameters are passed
     // by value to the kernel, so they stay on the host.
-    bsqp::AdmmParameters<double> params{};
+    bocqp::AdmmParameters<double> params{};
     params.abs_tol = 1e-6;
     params.rel_tol = 1e-6;
 
     // One GPU thread block per batch item, on the default stream.
     const auto t0 = std::chrono::steady_clock::now();
-    bsqp::Admm(params, prob, /*stream=*/nullptr);
+    bocqp::Admm(params, prob, /*stream=*/nullptr);
     CUDA_CHECK(cudaDeviceSynchronize());
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();
 
-    const std::vector<double> dx = Download(prob.dx,
-                                            n_batch * (horizon + 1) * n_x),
-                              du = Download(prob.du, n_batch * horizon * n_u);
+    const std::vector<double> x = Download(prob.x,
+                                           n_batch * (horizon + 1) * n_x),
+                              u = Download(prob.u, n_batch * horizon * n_u);
     const std::vector<int32_t> iters = Download(prob.iters, n_batch),
                                status = Download(prob.status, n_batch);
-    bsqp::FreeAdmmCuda(prob);
+    bocqp::FreeAdmmCuda(prob);
 
     int n_solved = 0, max_iters = 0;
     double max_u = 0.0, max_v = 0.0;
@@ -150,14 +150,14 @@ int main() {
                 "iters");
     for (size_t i = 0; i < n_batch; ++i) {
         n_solved +=
-            status[i] == static_cast<int32_t>(bsqp::AdmmStatus::kSolved);
+            status[i] == static_cast<int32_t>(bocqp::AdmmStatus::kSolved);
         max_iters = std::max(max_iters, iters[i]);
         for (size_t k = 0; k < horizon; ++k)
-            max_u = std::fmax(max_u, std::fabs(du[i * horizon + k]));
+            max_u = std::fmax(max_u, std::fabs(u[i * horizon + k]));
         for (size_t k = 1; k <= horizon; ++k)
             max_v = std::fmax(max_v,
-                              std::fabs(dx[(i * (horizon + 1) + k) * n_x + 1]));
-        const double* end = &dx[(i * (horizon + 1) + horizon) * n_x];
+                              std::fabs(x[(i * (horizon + 1) + k) * n_x + 1]));
+        const double* end = &x[(i * (horizon + 1) + horizon) * n_x];
         if (i % 16 == 0 || i == n_batch - 1)
             std::printf("%6zu %9.4f %9.4f %9.4f %6d\n", i, x0[i * n_x], end[0],
                         end[1], iters[i]);

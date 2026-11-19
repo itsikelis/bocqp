@@ -1,12 +1,12 @@
 // Reference solution of an AdmmProblem with OSQP, one sparse QP per batch item.
 //
-// Variables z = [dx_0, du_0, dx_1, du_1, ..., dx_{H-1}, du_{H-1}, dx_H] and
-//   min  sum_k 1/2 dx_k^T Q_k dx_k + du_k^T S_k dx_k + 1/2 du_k^T R_k du_k
-//              + q_k^T dx_k + r_k^T du_k  (terminal: Q_H, q_H)
-//   s.t. dx_0 = 0
-//        A_k dx_k + B_k du_k - dx_{k+1} = -b_k
-//        C_k dx_k + D_k du_k = -d_k
-//        lb_k - n_k <= M_k dx_k + N_k du_k <= ub_k - n_k  (terminal: M_H)
+// Variables z = [x_0, u_0, x_1, u_1, ..., x_{H-1}, u_{H-1}, x_H] and
+//   min  sum_k 1/2 x_k^T Q_k x_k + u_k^T S_k x_k + 1/2 u_k^T R_k u_k
+//              + q_k^T x_k + r_k^T u_k  (terminal: Q_H, q_H)
+//   s.t. x_0 = 0
+//        A_k x_k + B_k u_k - x_{k+1} = -b_k
+//        C_k x_k + D_k u_k = -d_k
+//        lb_k - n_k <= M_k x_k + N_k u_k <= ub_k - n_k  (terminal: M_H)
 #ifndef TESTS_SOLVE_OSQP_H_
 #define TESTS_SOLVE_OSQP_H_
 
@@ -19,15 +19,15 @@
 
 #include <osqp.h>
 
-#include "bsqp/admm.h"
+#include "bocqp/admm.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace test {
 
 // OSQP solution in the AdmmProblem layouts, batch-major.
 struct OsqpSolution {
-    std::vector<double> dx;   // [n_batch, horizon+1, n_x]
-    std::vector<double> du;   // [n_batch, horizon, n_u]
+    std::vector<double> x;    // [n_batch, horizon+1, n_x]
+    std::vector<double> u;    // [n_batch, horizon, n_u]
     std::vector<int> status;  // [n_batch] OSQP status_val (OSQP_SOLVED = 1)
 };
 
@@ -91,8 +91,8 @@ OsqpSolution SolveOsqp(const AdmmProblemBatched<T>& prob, double eps = 1e-9,
     auto col_u = [&](size_t k) { return k * nxu + nx; };
 
     OsqpSolution out;
-    out.dx.resize(prob.n_batch * (H + 1) * nx);
-    out.du.resize(prob.n_batch * H * nu);
+    out.x.resize(prob.n_batch * (H + 1) * nx);
+    out.u.resize(prob.n_batch * H * nu);
     out.status.resize(prob.n_batch);
 
     OSQPSettings* settings = OSQPSettings_new();
@@ -128,27 +128,29 @@ OsqpSolution SolveOsqp(const AdmmProblemBatched<T>& prob, double eps = 1e-9,
             }
         }
 
-        // Constraints: dx_0 = 0, dynamics, stage equalities, inequalities.
+        // Constraints: x_0 = 0, dynamics, stage equalities, inequalities.
         internal::Triplets A;
-        std::vector<OSQPFloat> l(m), u(m);
+        std::vector<OSQPFloat> lo(m), up(m);
         size_t row = 0;
         for (size_t j = 0; j < nx; ++j, ++row) {
             A.Add(row, col_x(0) + j, 1.0);
-            l[row] = u[row] = 0.0;
+            lo[row] = up[row] = 0.0;
         }
         for (size_t k = 0; k < H; ++k) {
             A.AddBlock(row, col_x(k), p.A + k * nx * nx, nx, nx);
             A.AddBlock(row, col_u(k), p.B + k * nx * nu, nx, nu);
             for (size_t j = 0; j < nx; ++j) {
                 A.Add(row + j, col_x(k + 1) + j, -1.0);
-                l[row + j] = u[row + j] = -static_cast<double>(p.b[k * nx + j]);
+                lo[row + j] = up[row + j] =
+                    -static_cast<double>(p.b[k * nx + j]);
             }
             row += nx;
             if (nh == 0) continue;
             A.AddBlock(row, col_x(k), p.C + k * nh * nx, nh, nx);
             A.AddBlock(row, col_u(k), p.D + k * nh * nu, nh, nu);
             for (size_t j = 0; j < nh; ++j)
-                l[row + j] = u[row + j] = -static_cast<double>(p.d[k * nh + j]);
+                lo[row + j] = up[row + j] =
+                    -static_cast<double>(p.d[k * nh + j]);
             row += nh;
         }
         for (size_t k = 0; k <= H && nc > 0; ++k) {
@@ -156,10 +158,10 @@ OsqpSolution SolveOsqp(const AdmmProblemBatched<T>& prob, double eps = 1e-9,
             if (k < H) A.AddBlock(row, col_u(k), p.N + k * nc * nu, nc, nu);
             for (size_t j = 0; j < nc; ++j) {
                 const size_t idx = k * nc + j;
-                l[row + j] = internal::ClampInf(static_cast<double>(p.lb[idx]) -
-                                                p.n[idx]);
-                u[row + j] = internal::ClampInf(static_cast<double>(p.ub[idx]) -
-                                                p.n[idx]);
+                lo[row + j] = internal::ClampInf(
+                    static_cast<double>(p.lb[idx]) - p.n[idx]);
+                up[row + j] = internal::ClampInf(
+                    static_cast<double>(p.ub[idx]) - p.n[idx]);
             }
             row += nc;
         }
@@ -176,16 +178,16 @@ OsqpSolution SolveOsqp(const AdmmProblemBatched<T>& prob, double eps = 1e-9,
                               Ai.data(), Ap.data());
 
         OSQPSolver* solver = nullptr;
-        const OSQPInt err = osqp_setup(&solver, Pcsc, q.data(), Acsc, l.data(),
-                                       u.data(), m, n, settings);
+        const OSQPInt err = osqp_setup(&solver, Pcsc, q.data(), Acsc, lo.data(),
+                                       up.data(), m, n, settings);
         if (err == 0) osqp_solve(solver);
         if (err == 0 && solver->info->status_val == OSQP_SOLVED) {
             const OSQPFloat* z = solver->solution->x;
             for (size_t k = 0; k <= H; ++k)
                 std::copy_n(z + col_x(k), nx,
-                            &out.dx[(item * (H + 1) + k) * nx]);
+                            &out.x[(item * (H + 1) + k) * nx]);
             for (size_t k = 0; k < H; ++k)
-                std::copy_n(z + col_u(k), nu, &out.du[(item * H + k) * nu]);
+                std::copy_n(z + col_u(k), nu, &out.u[(item * H + k) * nu]);
         }
         out.status[item] =
             err == 0 ? static_cast<int>(solver->info->status_val) : -1;
@@ -210,6 +212,6 @@ double MaxRelDiff(const T* a, const double* b, size_t n) {
 }
 
 }  // namespace test
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // TESTS_SOLVE_OSQP_H_

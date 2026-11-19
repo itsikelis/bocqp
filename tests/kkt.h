@@ -1,12 +1,12 @@
-// KKT conditions of the solution stored in an AdmmProblem item (dx, du and the
+// KKT conditions of the solution stored in an AdmmProblem item (x, u and the
 // multipliers mu, nu, ksi), recomputed in double from the problem data, with
 // the Lagrangian of solver_math.tex:
 //
-//   L = sum_k cost_k + mu_{k+1}^T (A_k dx_k + B_k du_k + b_k - dx_{k+1})
-//       + nu_k^T (C_k dx_k + D_k du_k + d_k)
-//       + ksi_k^T (M_k dx_k + N_k du_k + n_k)
+//   L = sum_k cost_k + mu_{k+1}^T (A_k x_k + B_k u_k + b_k - x_{k+1})
+//       + nu_k^T (C_k x_k + D_k u_k + d_k)
+//       + ksi_k^T (M_k x_k + N_k u_k + n_k)
 //
-// dx_0 is fixed to 0, so there is no stationarity row for it. Host pointers.
+// x_0 is fixed to 0, so there is no stationarity row for it. Host pointers.
 #ifndef TESTS_KKT_H_
 #define TESTS_KKT_H_
 
@@ -18,21 +18,21 @@
 #include <string>
 #include <vector>
 
-#include "bsqp/admm.h"
+#include "bocqp/admm.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace test {
 
 // All values are inf-norms over the item.
 struct Kkt {
-    double dynamics;      // |dx_0|, |A dx_k + B du_k + b_k - dx_{k+1}|
-    double equality;      // |C dx + D du + d|
-    double bounds;        // violation of lb <= M dx + N du + n <= ub
+    double dynamics;      // |x_0|, |A x_k + B u_k + b_k - x_{k+1}|
+    double equality;      // |C x + D u + d|
+    double bounds;        // violation of lb <= M x + N u + n <= ub
     double stationarity;  // |grad_dx L|, |grad_du L|
     double dual_sign;     // |ksi| on rows whose bound on that side is infinite
     double complementarity;  // |ksi| times the distance to its bound
     // Scales for the relative tolerances.
-    double primal_scale;  // |dx|, |du|, |M dx + N du + n| on bounded rows
+    double primal_scale;  // |x|, |u|, |M x + N u + n| on bounded rows
     double dual_scale;    // largest term of the stationarity rows
     double ksi_max;       // |ksi|
 };
@@ -69,32 +69,29 @@ Kkt ComputeKkt(const AdmmProblemItem<T>& p) {
     const size_t H = p.horizon, nx = p.n_x, nu = p.n_u, nh = p.n_h, nc = p.n_c;
 
     Kkt out{};
-    for (size_t j = 0; j < (H + 1) * nx; ++j)
-        AbsMax(&out.primal_scale, p.dx[j]);
-    for (size_t j = 0; j < H * nu; ++j) AbsMax(&out.primal_scale, p.du[j]);
+    for (size_t j = 0; j < (H + 1) * nx; ++j) AbsMax(&out.primal_scale, p.x[j]);
+    for (size_t j = 0; j < H * nu; ++j) AbsMax(&out.primal_scale, p.u[j]);
     for (size_t j = 0; j < (H + 1) * nc; ++j) AbsMax(&out.ksi_max, p.ksi[j]);
 
     // Primal feasibility.
     std::vector<double> e(std::max({nx, nh, nc}));
-    for (size_t j = 0; j < nx; ++j) AbsMax(&out.dynamics, p.dx[j]);
+    for (size_t j = 0; j < nx; ++j) AbsMax(&out.dynamics, p.x[j]);
     for (size_t k = 0; k < H; ++k) {
         for (size_t j = 0; j < nx; ++j)
-            e[j] =
-                static_cast<double>(p.b[k * nx + j]) - p.dx[(k + 1) * nx + j];
-        AddMatVec(p.A + k * nx * nx, nx, nx, p.dx + k * nx, e.data());
-        AddMatVec(p.B + k * nx * nu, nx, nu, p.du + k * nu, e.data());
+            e[j] = static_cast<double>(p.b[k * nx + j]) - p.x[(k + 1) * nx + j];
+        AddMatVec(p.A + k * nx * nx, nx, nx, p.x + k * nx, e.data());
+        AddMatVec(p.B + k * nx * nu, nx, nu, p.u + k * nu, e.data());
         for (size_t j = 0; j < nx; ++j) AbsMax(&out.dynamics, e[j]);
         if (nh == 0) continue;
         for (size_t j = 0; j < nh; ++j) e[j] = p.d[k * nh + j];
-        AddMatVec(p.C + k * nh * nx, nh, nx, p.dx + k * nx, e.data());
-        AddMatVec(p.D + k * nh * nu, nh, nu, p.du + k * nu, e.data());
+        AddMatVec(p.C + k * nh * nx, nh, nx, p.x + k * nx, e.data());
+        AddMatVec(p.D + k * nh * nu, nh, nu, p.u + k * nu, e.data());
         for (size_t j = 0; j < nh; ++j) AbsMax(&out.equality, e[j]);
     }
     for (size_t k = 0; k <= H && nc > 0; ++k) {
         for (size_t j = 0; j < nc; ++j) e[j] = p.n[k * nc + j];
-        AddMatVec(p.M + k * nc * nx, nc, nx, p.dx + k * nx, e.data());
-        if (k < H)
-            AddMatVec(p.N + k * nc * nu, nc, nu, p.du + k * nu, e.data());
+        AddMatVec(p.M + k * nc * nx, nc, nx, p.x + k * nx, e.data());
+        if (k < H) AddMatVec(p.N + k * nc * nu, nc, nu, p.u + k * nu, e.data());
         for (size_t j = 0; j < nc; ++j) {
             const size_t row = k * nc + j;
             const double w = e[j], y = p.ksi[row], lb = p.lb[row],
@@ -131,13 +128,13 @@ Kkt ComputeKkt(const AdmmProblemItem<T>& p) {
         }
     };
     for (size_t k = 1; k <= H; ++k) {
-        // Q dx + S^T du + q - mu_k + A^T mu_{k+1} + C^T nu + M^T ksi
+        // Q x + S^T u + q - mu_k + A^T mu_{k+1} + C^T nu + M^T ksi
         std::fill_n(hess.begin(), nx, 0.0);
-        AddMatVec(p.Q + k * nx * nx, nx, nx, p.dx + k * nx, hess.data());
+        AddMatVec(p.Q + k * nx * nx, nx, nx, p.x + k * nx, hess.data());
         for (size_t j = 0; j < nx; ++j) mult[j] = -p.mu[k * nx + j];
         AddMatTVec(p.M + k * nc * nx, nc, nx, p.ksi + k * nc, mult.data());
         if (k < H) {
-            AddMatTVec(p.S + k * nu * nx, nu, nx, p.du + k * nu, hess.data());
+            AddMatTVec(p.S + k * nu * nx, nu, nx, p.u + k * nu, hess.data());
             AddMatTVec(p.A + k * nx * nx, nx, nx, p.mu + (k + 1) * nx,
                        mult.data());
             AddMatTVec(p.C + k * nh * nx, nh, nx, p.nu + k * nh, mult.data());
@@ -145,11 +142,11 @@ Kkt ComputeKkt(const AdmmProblemItem<T>& p) {
         accumulate(nx, p.q + k * nx);
     }
     for (size_t k = 0; k < H; ++k) {
-        // R du + S dx + r + B^T mu_{k+1} + D^T nu + N^T ksi
+        // R u + S x + r + B^T mu_{k+1} + D^T nu + N^T ksi
         std::fill_n(hess.begin(), nu, 0.0);
         std::fill_n(mult.begin(), nu, 0.0);
-        AddMatVec(p.R + k * nu * nu, nu, nu, p.du + k * nu, hess.data());
-        AddMatVec(p.S + k * nu * nx, nu, nx, p.dx + k * nx, hess.data());
+        AddMatVec(p.R + k * nu * nu, nu, nu, p.u + k * nu, hess.data());
+        AddMatVec(p.S + k * nu * nx, nu, nx, p.x + k * nx, hess.data());
         AddMatTVec(p.B + k * nx * nu, nx, nu, p.mu + (k + 1) * nx, mult.data());
         AddMatTVec(p.D + k * nh * nu, nh, nu, p.nu + k * nh, mult.data());
         AddMatTVec(p.N + k * nc * nu, nc, nu, p.ksi + k * nc, mult.data());
@@ -165,7 +162,7 @@ constexpr double kKktSlack = 10.0;
 // Every KKT condition of the item that fails at the Admm tolerance `tol`
 // (abs_tol = rel_tol), one per line; empty if all hold. Primal conditions are
 // relative to primal_scale, stationarity to dual_scale, complementarity also to
-// |ksi|. Dynamics and equalities are not exact: Admm relaxes dx, du against
+// |ksi|. Dynamics and equalities are not exact: Admm relaxes x, u against
 // the previous iterate, starting from the warm start, which need not satisfy
 // them, so their violation decays like |1 - alpha|^iters. The dual signs hold
 // up to rounding: on a side with an infinite bound the z projection does not
@@ -192,6 +189,6 @@ std::string KktViolations(const AdmmProblemItem<T>& p, double tol) {
 }
 
 }  // namespace test
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // TESTS_KKT_H_

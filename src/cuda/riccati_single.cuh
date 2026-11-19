@@ -7,12 +7,12 @@
 // The functions take a single-item view, r.Item(i).
 //
 // has_eq = false : typical recursion, Cholesky on R'.
-// has_eq = true  : stage equality constraints C dx + D du + d = 0, LU on R_ext
+// has_eq = true  : stage equality constraints C x + D u + d = 0, LU on R_ext
 // = [R' D^T; D -eps I].
-#include "bsqp/riccati.h"
+#include "bocqp/riccati.h"
 #include "cuda/linalg.cuh"
 
-namespace bsqp {
+namespace bocqp {
 namespace cuda {
 
 // Backward pass: Ku, ku, P, p (and Knu, knu); keeps the factor of R_ext of
@@ -151,8 +151,8 @@ __device__ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
     }
 }
 
-// Forward pass from dx_0 = 0, then mu_k = P_k dx_k + p_k (and nu_k = Knu_k
-// dx_k + knu_k).
+// Forward pass from x_0 = 0, then mu_k = P_k x_k + p_k (and nu_k = Knu_k
+// x_k + knu_k).
 template <class T>
 __device__ void RiccatiForwardItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
@@ -165,38 +165,38 @@ __device__ void RiccatiForwardItem(const RiccatiItem<T>& r) {
                  sz_ux = static_cast<size_t>(n_u) * n_x,
                  sz_hx = static_cast<size_t>(n_h) * n_x;
 
-    for (int idx = tid; idx < n_x; idx += n_threads) r.dx[idx] = T(0);
+    for (int idx = tid; idx < n_x; idx += n_threads) r.x[idx] = T(0);
     __syncthreads();
     for (int k = 0; k < horizon; ++k) {
-        T* dxk = r.dx + k * n_x;
-        T* dxn = r.dx + (k + 1) * n_x;
-        T* duk = r.du + k * n_u;
+        T* xk = r.x + k * n_x;
+        T* xn = r.x + (k + 1) * n_x;
+        T* uk = r.u + k * n_u;
         for (int idx = tid; idx < n_u; idx += n_threads)
-            duk[idx] = r.ku[k * n_u + idx];
+            uk[idx] = r.ku[k * n_u + idx];
         if (has_eq) {
             for (int idx = tid; idx < n_h; idx += n_threads)
                 r.nu[k * n_h + idx] = r.knu[k * n_h + idx];
         }
         for (int idx = tid; idx < n_x; idx += n_threads)
-            dxn[idx] = r.b[k * n_x + idx];
+            xn[idx] = r.b[k * n_x + idx];
         __syncthreads();
-        la::Gemm<false, false>(n_u, 1, n_x, r.Ku + k * sz_ux, n_x, dxk, 1, duk,
-                               1, true);
+        la::Gemm<false, false>(n_u, 1, n_x, r.Ku + k * sz_ux, n_x, xk, 1, uk, 1,
+                               true);
         if (has_eq)
-            la::Gemm<false, false>(n_h, 1, n_x, r.Knu + k * sz_hx, n_x, dxk, 1,
+            la::Gemm<false, false>(n_h, 1, n_x, r.Knu + k * sz_hx, n_x, xk, 1,
                                    r.nu + k * n_h, 1, true);
-        la::Gemm<false, false>(n_x, 1, n_x, r.A + k * sz_xx, n_x, dxk, 1, dxn,
-                               1, true);
-        la::Gemm<false, false>(n_x, 1, n_u, r.B + k * sz_xu, n_u, duk, 1, dxn,
-                               1, true);
+        la::Gemm<false, false>(n_x, 1, n_x, r.A + k * sz_xx, n_x, xk, 1, xn, 1,
+                               true);
+        la::Gemm<false, false>(n_x, 1, n_u, r.B + k * sz_xu, n_u, uk, 1, xn, 1,
+                               true);
     }
 
     for (int idx = tid; idx < (horizon + 1) * n_x; idx += n_threads)
         r.mu[idx] = r.p[idx];
     __syncthreads();
     for (int k = 0; k <= horizon; ++k)
-        la::Gemm<false, false>(n_x, 1, n_x, r.P + k * sz_xx, n_x,
-                               r.dx + k * n_x, 1, r.mu + k * n_x, 1, true);
+        la::Gemm<false, false>(n_x, 1, n_x, r.P + k * sz_xx, n_x, r.x + k * n_x,
+                               1, r.mu + k * n_x, 1, true);
 }
 
 // Backward pass for the linear terms only (p, ku, knu), reusing P, Ku, Knu
@@ -282,6 +282,6 @@ __device__ void RiccatiBackwardLinearItem(const RiccatiItem<T>& r) {
 }
 
 }  // namespace cuda
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // SRC_CUDA_RICCATI_SINGLE_CUH_

@@ -29,7 +29,7 @@ Checks: >
   -bugprone-throwing-static-initialization,
   -performance-enum-size
 WarningsAsErrors: '*'
-HeaderFilterRegex: '.*/(include/bsqp|src|bindings|tests)/.*'
+HeaderFilterRegex: '.*/(include/bocqp|src|bindings|tests)/.*'
 ExcludeHeaderFilterRegex: '.*/(\.venv|site-packages|build|_deps)/.*'
 CheckOptions:
   - { key: readability-identifier-naming.NamespaceCase,              value: lower_case }

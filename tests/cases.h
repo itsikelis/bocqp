@@ -5,10 +5,10 @@
 
 #include <vector>
 
-#include "bsqp/admm.h"
+#include "bocqp/admm.h"
 #include "tests/random_problem.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace test {
 
 // {n_batch, horizon, n_x, n_u, n_h, n_c}
@@ -19,7 +19,7 @@ static const std::vector<ProblemDims> kCases = {
 };
 
 // Admm stopping tolerance (abs_tol = rel_tol) and the largest difference
-// allowed between the Admm and OSQP dx, du (MaxRelDiff).
+// allowed between the Admm and OSQP x, u (MaxRelDiff).
 template <class T>
 struct Tolerance;
 
@@ -46,6 +46,6 @@ AdmmParameters<T> TestParameters() {
 }
 
 }  // namespace test
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // TESTS_CASES_H_

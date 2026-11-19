@@ -4,14 +4,14 @@
 #include <stdexcept>
 #include <type_traits>
 
-#include "bsqp/admm.h"
-#include "bsqp/riccati.h"
+#include "bocqp/admm.h"
+#include "bocqp/riccati.h"
 #include "common/math_util.h"
 #include "cpu/linalg.h"
 #include "cpu/parallel.h"
 #include "cpu/riccati_single.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace cpu {
 namespace {
 
@@ -109,8 +109,8 @@ void AugmentQuadratic(const AdmmParameters<T>& params,
     }
 }
 
-// q_c = q + M^T g - sigma dx_prev
-// r_c = r + N^T g - sigma du_prev
+// q_c = q + M^T g - sigma x_prev
+// r_c = r + N^T g - sigma u_prev
 // g = ksi - rho z per row [horizon+1, n_c], read from the scratch buffer
 // prob.tmp (the caller fills it).
 template <class T>
@@ -125,13 +125,13 @@ void AugmentLinear(const AdmmParameters<T>& params,
         ConstVecMap<T> gk(prob.tmp + k * n_c, n_c);
         VecMap<T> qc(prob.qc + k * n_x, n_x);
         qc = ConstVecMap<T>(prob.q + k * n_x, n_x) -
-             sigma * ConstVecMap<T>(prob.dx_prev + k * n_x, n_x);
+             sigma * ConstVecMap<T>(prob.x_prev + k * n_x, n_x);
         qc.noalias() +=
             ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x).transpose() * gk;
         if (k == horizon) break;
         VecMap<T> rc(prob.rc + k * n_u, n_u);
         rc = ConstVecMap<T>(prob.r + k * n_u, n_u) -
-             sigma * ConstVecMap<T>(prob.du_prev + k * n_u, n_u);
+             sigma * ConstVecMap<T>(prob.u_prev + k * n_u, n_u);
         rc.noalias() +=
             ConstMatMap<T>(prob.N + k * sz_cu, n_c, n_u).transpose() * gk;
     }
@@ -144,7 +144,7 @@ void Relax(T a, int len, T* x, T* x_prev) {
         x_prev[idx] = x[idx] = a * x[idx] + (T(1) - a) * x_prev[idx];
 }
 
-// out_k = M_k dx_k + N_k du_k at the current (prob.dx, prob.du), without the
+// out_k = M_k x_k + N_k u_k at the current (prob.x, prob.u), without the
 // offset n (terminal stage: M only). out [horizon+1, n_c], usually the scratch
 // buffer prob.tmp.
 template <class T>
@@ -159,16 +159,16 @@ void ConstraintEval(const AdmmProblemItem<T>& prob, T* out) {
     for (int k = 0; k <= horizon; ++k) {
         VecMap<T> o(out + k * n_c, n_c);
         o.noalias() = ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x) *
-                      ConstVecMap<T>(prob.dx + k * n_x, n_x);
+                      ConstVecMap<T>(prob.x + k * n_x, n_x);
         if (k < horizon)
             o.noalias() += ConstMatMap<T>(prob.N + k * sz_cu, n_c, n_u) *
-                           ConstVecMap<T>(prob.du + k * n_u, n_u);
+                           ConstVecMap<T>(prob.u + k * n_u, n_u);
     }
 }
 
-// Steps 4-5: relaxation of dx, du and of the multipliers mu, nu against their
+// Steps 4-5: relaxation of x, u and of the multipliers mu, nu against their
 // *_prev buffers (which then hold the relaxed values), z projection onto
-// [lb - n, ub - n], ksi update. w = M dx + N du at the unrelaxed iterate
+// [lb - n, ub - n], ksi update. w = M x + N u at the unrelaxed iterate
 // (ConstraintEval), so zhat = alpha w + (1 - alpha) z_prev is the relaxed one.
 template <class T>
 void AdmmProjectUpdate(const AdmmParameters<T>& params,
@@ -177,8 +177,8 @@ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     const int n_rows = (horizon + 1) * prob.n_c;
     const T a = params.alpha;
 
-    Relax(a, (horizon + 1) * prob.n_x, prob.dx, prob.dx_prev);
-    Relax(a, horizon * prob.n_u, prob.du, prob.du_prev);
+    Relax(a, (horizon + 1) * prob.n_x, prob.x, prob.x_prev);
+    Relax(a, horizon * prob.n_u, prob.u, prob.u_prev);
     Relax(a, (horizon + 1) * prob.n_x, prob.mu, prob.mu_prev);
     Relax(a, horizon * prob.n_h, prob.nu, prob.nu_prev);
 
@@ -193,7 +193,7 @@ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     }
 }
 
-// Stationarity of the original QP at the (dx, du, mu, nu, xi = ksi) of `prob`;
+// Stationarity of the original QP at the (x, u, mu, nu, ksi) of `prob`;
 // see src/cuda/admm_cuda.cu.
 template <class T>
 Stationarity<T> CalculateStationarity(const AdmmParameters<T>& params,
@@ -213,11 +213,11 @@ Stationarity<T> CalculateStationarity(const AdmmParameters<T>& params,
     const size_t sz_hx = static_cast<size_t>(n_h) * n_x;
     const size_t sz_hu = static_cast<size_t>(n_h) * n_u;
 
-    const T* dx = prob.dx;
-    const T* du = prob.du;
+    const T* x = prob.x;
+    const T* u = prob.u;
     const T* mu = prob.mu;
     const T* nu = prob.nu;
-    const T* xi = prob.ksi;
+    const T* ksi = prob.ksi;
 
     Stationarity<T> out{T(0), T(0)};
     // Per-stage terms of H x + q + A^T y, in the problem's buffers.
@@ -234,15 +234,15 @@ Stationarity<T> CalculateStationarity(const AdmmParameters<T>& params,
     };
     for (int k = 1; k <= horizon; ++k) {
         const bool last = k == horizon;
-        ConstVecMap<T> dxk(dx + k * n_x, n_x), xk(xi + k * n_c, n_c);
-        hx.noalias() = ConstMatMap<T>(prob.Q + k * sz_xx, n_x, n_x) * dxk;
+        ConstVecMap<T> xk(x + k * n_x, n_x), ksik(ksi + k * n_c, n_c);
+        hx.noalias() = ConstMatMap<T>(prob.Q + k * sz_xx, n_x, n_x) * xk;
         ay = -ConstVecMap<T>(mu + k * n_x, n_x);
         ay.noalias() +=
-            ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x).transpose() * xk;
+            ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x).transpose() * ksik;
         if (!last) {
             hx.noalias() +=
                 ConstMatMap<T>(prob.S + k * sz_ux, n_u, n_x).transpose() *
-                ConstVecMap<T>(du + k * n_u, n_u);
+                ConstVecMap<T>(u + k * n_u, n_u);
             ay.noalias() +=
                 ConstMatMap<T>(prob.A + k * sz_xx, n_x, n_x).transpose() *
                 ConstVecMap<T>(mu + (k + 1) * n_x, n_x);
@@ -254,17 +254,17 @@ Stationarity<T> CalculateStationarity(const AdmmParameters<T>& params,
         acc(hx, prob.q + k * n_x, ay);
     }
     for (int k = 0; k < horizon; ++k) {
-        ConstVecMap<T> duk(du + k * n_u, n_u);
-        hu.noalias() = ConstMatMap<T>(prob.R + k * sz_uu, n_u, n_u) * duk;
-        hu += params.riccati_gamma * duk;
+        ConstVecMap<T> uk(u + k * n_u, n_u);
+        hu.noalias() = ConstMatMap<T>(prob.R + k * sz_uu, n_u, n_u) * uk;
+        hu += params.riccati_gamma * uk;
         hu.noalias() += ConstMatMap<T>(prob.S + k * sz_ux, n_u, n_x) *
-                        ConstVecMap<T>(dx + k * n_x, n_x);
+                        ConstVecMap<T>(x + k * n_x, n_x);
         au.noalias() =
             ConstMatMap<T>(prob.B + k * sz_xu, n_x, n_u).transpose() *
             ConstVecMap<T>(mu + (k + 1) * n_x, n_x);
         au.noalias() +=
             ConstMatMap<T>(prob.N + k * sz_cu, n_c, n_u).transpose() *
-            ConstVecMap<T>(xi + k * n_c, n_c);
+            ConstVecMap<T>(ksi + k * n_c, n_c);
         if (n_h > 0)
             au.noalias() +=
                 ConstMatMap<T>(prob.D + k * sz_hu, n_h, n_u).transpose() *
@@ -275,7 +275,7 @@ Stationarity<T> CalculateStationarity(const AdmmParameters<T>& params,
 }
 
 // Step 6 at the relaxed iterate (Residuals has the definitions). Overwrites the
-// scratch buffer prob.tmp with M dx + N du.
+// scratch buffer prob.tmp with M x + N u.
 template <class T>
 Residuals<T> CalculateResiduals(const AdmmParameters<T>& params,
                                 const AdmmProblemItem<T>& prob) {
@@ -339,10 +339,10 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
             // -------------- //
             const AdmmProblemItem<T> prob_i = prob.Item(i);
 
-            // Update dx, du, mu, nu_prev buffers (the warm start is the first
+            // Update x, u, mu, nu_prev buffers (the warm start is the first
             // proximal point)
-            std::copy_n(prob_i.dx, (H + 1) * n_x, prob_i.dx_prev);
-            std::copy_n(prob_i.du, H * n_u, prob_i.du_prev);
+            std::copy_n(prob_i.x, (H + 1) * n_x, prob_i.x_prev);
+            std::copy_n(prob_i.u, H * n_u, prob_i.u_prev);
             std::copy_n(prob_i.mu, (H + 1) * n_x, prob_i.mu_prev);
             if (n_h > 0) std::copy_n(prob_i.nu, H * n_h, prob_i.nu_prev);
 
@@ -359,7 +359,7 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
 
             // Initialize Riccati object: a view of the prob_i buffers, so it
             // sees every in-place update of the augmented cost (Qc..Sc) and
-            // writes dx, du, mu, nu in place.
+            // writes x, u, mu, nu in place.
             const RiccatiItem<T> riccati_i = MakeRiccati(params, prob_i);
 
             AdmmStatus status = AdmmStatus::kRunning;
@@ -379,7 +379,7 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
                     prob_i.z_prev[idx] = prob_i.z[idx];
                 }
 
-                // Linear terms (qc, rc) from tmp, dx_prev, du_prev
+                // Linear terms (qc, rc) from tmp, x_prev, u_prev
                 AugmentLinear(params, prob_i);
 
                 if (rho_changed || params.lqr_mode == LqrMode::kFull)
@@ -390,7 +390,7 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
                 rho_changed = false;
                 RiccatiForwardItem<T>(riccati_i);
 
-                // Scratch: tmp = M dx + N du at the new iterate, consumed by
+                // Scratch: tmp = M x + N u at the new iterate, consumed by
                 // the relaxation / z projection / ksi update
                 ConstraintEval(prob_i, prob_i.tmp);
                 AdmmProjectUpdate(params, prob_i, prob_i.tmp);
@@ -434,7 +434,7 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
             // -------- //
             // FINALIZE //
             // -------- //
-            // rho, rho_bar, dx, du, mu, nu, ksi and z are already in prob_i.
+            // rho, rho_bar, x, u, mu, nu, ksi and z are already in prob_i.
             AdmmActiveSet(params, prob_i);
             *prob_i.iters = it > params.max_iter ? params.max_iter : it;
             *prob_i.status = static_cast<int32_t>(status);
@@ -486,14 +486,14 @@ void FreeAdmmCpu(AdmmProblemBatched<T>& p) {
     });
 }
 
-#define BSQP_INST(T)                                                       \
+#define BOCQP_INST(T)                                                      \
     template void Admm<T>(const AdmmParameters<T>&,                        \
                           const AdmmProblemBatched<T>&);                   \
     template AdmmProblemBatched<T> MakeAdmmCpu<T>(size_t, size_t, size_t,  \
                                                   size_t, size_t, size_t); \
     template void FreeAdmmCpu<T>(AdmmProblemBatched<T>&);
-BSQP_INST(float)
-BSQP_INST(double)
-#undef BSQP_INST
+BOCQP_INST(float)
+BOCQP_INST(double)
+#undef BOCQP_INST
 
-}  // namespace bsqp
+}  // namespace bocqp

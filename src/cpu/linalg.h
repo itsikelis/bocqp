@@ -4,7 +4,7 @@
 // version of src/cuda/linalg.cuh, with the same names and factor layouts.
 #include <Eigen/Dense>
 
-namespace bsqp {
+namespace bocqp {
 namespace cpu {
 
 template <class T>
@@ -70,6 +70,6 @@ void LuSolve(const T* a, const int* piv, int n, Eigen::MatrixBase<Derived>& X) {
 
 }  // namespace la
 }  // namespace cpu
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // SRC_CPU_LINALG_H_

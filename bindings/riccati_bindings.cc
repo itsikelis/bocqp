@@ -11,9 +11,9 @@
 #include <cstdint>
 
 #include "bindings/common.h"
-#include "bsqp/riccati.h"
+#include "bocqp/riccati.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace bindings {
 namespace {
 
@@ -37,8 +37,8 @@ void RiccatiFields(RiccatiBatch<T>& r, F&& f) {
     f("D", r.D, {N, H, nh, nu});
     f("d", r.d, {N, H, nh});
     // Solution
-    f("dx", r.dx, {N, H + 1, nx});
-    f("du", r.du, {N, H, nu});
+    f("x", r.x, {N, H + 1, nx});
+    f("u", r.u, {N, H, nu});
     f("Ku", r.Ku, {N, H, nu, nx});
     f("ku", r.ku, {N, H, nu});
     f("P", r.P, {N, H + 1, nx, nx});
@@ -62,7 +62,7 @@ nb::object Make(size_t n_batch, size_t horizon, size_t n_x, size_t n_u,
                 size_t n_h, bool cuda, int device) {
     auto fields = [](RiccatiBatch<T>& r, auto&& f) { RiccatiFields(r, f); };
     if (cuda) {
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
         return MakeHandle<RiccatiBatch, T>(
             [&] { return MakeRiccatiCuda<T>(n_batch, horizon, n_x, n_u, n_h); },
             &FreeRiccatiCuda<T>, true, device, fields);
@@ -86,7 +86,7 @@ void BackwardPy(const RiccatiHandle& h, uintptr_t stream) {
     Solve(
         h, stream, [](auto& r) { RiccatiBackwardBatch(r); },
         [](auto& r, auto s) {
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
             RiccatiBackwardBatch(r, s);
 #else
             (void)r, (void)s;
@@ -98,7 +98,7 @@ void ForwardPy(const RiccatiHandle& h, uintptr_t stream) {
     Solve(
         h, stream, [](auto& r) { RiccatiForwardBatch(r); },
         [](auto& r, auto s) {
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
             RiccatiForwardBatch(r, s);
 #else
             (void)r, (void)s;
@@ -111,7 +111,7 @@ void ForwardPy(const RiccatiHandle& h, uintptr_t stream) {
 void BindRiccati(nb::module_& m) {
     nb::class_<RiccatiHandle> cls(
         m, "Riccati",
-        "Batched LQR (bsqp::RiccatiBatch), built by MakeRiccati. Every array "
+        "Batched LQR (bocqp::RiccatiBatch), built by MakeRiccati. Every array "
         "is a torch tensor attribute viewing the C++ memory; fill it in place. "
         "Equality fields are None when n_h == 0.");
     DefCommon(cls);
@@ -148,4 +148,4 @@ void BindRiccati(nb::module_& m) {
 }
 
 }  // namespace bindings
-}  // namespace bsqp
+}  // namespace bocqp

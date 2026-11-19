@@ -8,7 +8,7 @@
 
 #include <omp.h>
 
-namespace bsqp {
+namespace bocqp {
 namespace cpu {
 
 inline int BatchThreads(size_t n_batch) {
@@ -18,6 +18,6 @@ inline int BatchThreads(size_t n_batch) {
 }
 
 }  // namespace cpu
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // SRC_CPU_PARALLEL_H_

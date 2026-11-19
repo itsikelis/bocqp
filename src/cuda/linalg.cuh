@@ -6,7 +6,7 @@
 // Matrices are row-major with an explicit leading dimension.
 #include <cuda_runtime.h>
 
-namespace bsqp {
+namespace bocqp {
 namespace cuda {
 namespace la {
 
@@ -156,6 +156,6 @@ __device__ T BlockMax(T v) {
 
 }  // namespace la
 }  // namespace cuda
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // SRC_CUDA_LINALG_CUH_

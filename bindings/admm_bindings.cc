@@ -1,7 +1,7 @@
 // make_admm_problem(n_batch, horizon, n_x, n_u, n_c, n_h, float32, cuda,
 // device): an AdmmProblem handle from MakeAdmmCpu / MakeAdmmCuda.
 // admm_batch(params, prob, stream): Admm on the handle's arrays, which nothing
-// reallocates. AdmmParameters is bsqp::AdmmParameters<double>, converted to
+// reallocates. AdmmParameters is bocqp::AdmmParameters<double>, converted to
 // float for float32 problems.
 // Python.h has to precede the standard headers.
 // clang-format off
@@ -13,9 +13,9 @@
 #include <stdexcept>
 
 #include "bindings/common.h"
-#include "bsqp/admm.h"
+#include "bocqp/admm.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace bindings {
 namespace {
 
@@ -46,8 +46,8 @@ void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     f("lb", p.lb, {N, H + 1, nc});
     f("ub", p.ub, {N, H + 1, nc});
     // Solution, rho, residuals, logs
-    f("dx", p.dx, {N, H + 1, nx});
-    f("du", p.du, {N, H, nu});
+    f("x", p.x, {N, H + 1, nx});
+    f("u", p.u, {N, H, nu});
     f("mu", p.mu, {N, H + 1, nx});
     f("nu", p.nu, {N, H, nh});
     f("ksi", p.ksi, {N, H + 1, nc});
@@ -80,8 +80,8 @@ void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     f("fac", p.fac, {N, H, ne, ne});
     f("piv", p.piv, {N, H, ne});
     // Previous iterates and scratch
-    f("dx_prev", p.dx_prev, {N, H + 1, nx});
-    f("du_prev", p.du_prev, {N, H, nu});
+    f("x_prev", p.x_prev, {N, H + 1, nx});
+    f("u_prev", p.u_prev, {N, H, nu});
     f("mu_prev", p.mu_prev, {N, H + 1, nx});
     f("nu_prev", p.nu_prev, {N, H, nh});
     f("z_prev", p.z_prev, {N, H + 1, nc});
@@ -97,7 +97,7 @@ nb::object Make(size_t n_batch, size_t horizon, size_t n_x, size_t n_u,
                 size_t n_c, size_t n_h, bool cuda, int device) {
     auto fields = [](AdmmProblemBatched<T>& p, auto&& f) { AdmmFields(p, f); };
     if (cuda) {
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
         return MakeHandle<AdmmProblemBatched, T>(
             [&] {
                 return MakeAdmmCuda<T>(n_batch, horizon, n_x, n_u, n_c, n_h);
@@ -180,7 +180,7 @@ void AdmmPy(const Params& params, const AdmmHandle& h, uintptr_t stream) {
             Admm<T>(Cast<T>(params), p);
         },
         [&](auto& p, auto s) {
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
             using T = std::remove_pointer_t<decltype(p.A)>;
             Admm<T>(Cast<T>(params), p, s);
 #else
@@ -193,24 +193,25 @@ void AdmmPy(const Params& params, const AdmmHandle& h, uintptr_t stream) {
 
 void BindAdmm(nb::module_& m) {
     nb::enum_<AdmmStatus>(m, "AdmmStatus", nb::is_arithmetic(),
-                          "Per-item status of Admm (bsqp::AdmmStatus).")
+                          "Per-item status of Admm (bocqp::AdmmStatus).")
         .value("RUNNING", AdmmStatus::kRunning)
         .value("SOLVED", AdmmStatus::kSolved)
         .value("MAX_ITER", AdmmStatus::kMaxIter)
         .value("FAILED", AdmmStatus::kFailed);
     nb::enum_<LqrMode>(m, "LqrMode", nb::is_arithmetic(),
-                       "How the inner LQR is solved (bsqp::LqrMode).")
+                       "How the inner LQR is solved (bocqp::LqrMode).")
         .value("FULL", LqrMode::kFull)
         .value("CACHED", LqrMode::kCached);
     nb::enum_<RhoStrategy>(m, "RhoStrategy", nb::is_arithmetic(),
-                           "Penalty adaptation (bsqp::RhoStrategy).")
+                           "Penalty adaptation (bocqp::RhoStrategy).")
         .value("FIXED", RhoStrategy::kFixed)
         .value("RESIDUAL_BALANCING", RhoStrategy::kResidualBalancing)
         .value("OSQP", RhoStrategy::kOsqp);
 
-    nb::class_<Params>(m, "AdmmParameters",
-                       "bsqp::AdmmParameters, with the C++ defaults. Stored in "
-                       "float64 and converted for float32 problems.")
+    nb::class_<Params>(
+        m, "AdmmParameters",
+        "bocqp::AdmmParameters, with the C++ defaults. Stored in "
+        "float64 and converted for float32 problems.")
         .def(nb::init<>())
         .def_rw("riccati_gamma", &Params::riccati_gamma)
         .def_rw("riccati_eps", &Params::riccati_eps)
@@ -235,7 +236,7 @@ void BindAdmm(nb::module_& m) {
 
     nb::class_<AdmmHandle> cls(
         m, "AdmmProblem",
-        "Batched ADMM problem and state (bsqp::AdmmProblemBatched), built by "
+        "Batched ADMM problem and state (bocqp::AdmmProblemBatched), built by "
         "MakeAdmmProblem. Every array is a torch tensor attribute viewing the "
         "C++ memory; fill it in place. Arrays with no elements (the equality "
         "fields when n_h == 0, the rows when n_c == 0) are None.");
@@ -254,4 +255,4 @@ void BindAdmm(nb::module_& m) {
 }
 
 }  // namespace bindings
-}  // namespace bsqp
+}  // namespace bocqp

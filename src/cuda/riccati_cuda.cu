@@ -2,11 +2,11 @@
 #include <stdexcept>
 #include <type_traits>
 
-#include "bsqp/riccati.h"
+#include "bocqp/riccati.h"
 #include "cuda/launch.cuh"
 #include "cuda/riccati_single.cuh"
 
-namespace bsqp {
+namespace bocqp {
 namespace cuda {
 namespace {
 
@@ -104,7 +104,7 @@ void FreeRiccatiCuda(RiccatiBatch<T>& r) {
     });
 }
 
-#define BSQP_INST(T)                                                    \
+#define BOCQP_INST(T)                                                   \
     template void RiccatiBackwardBatch<T>(const RiccatiBatch<T>&,       \
                                           cudaStream_t);                \
     template void RiccatiForwardBatch<T>(const RiccatiBatch<T>&,        \
@@ -114,8 +114,8 @@ void FreeRiccatiCuda(RiccatiBatch<T>& r) {
     template RiccatiBatch<T> MakeRiccatiCuda<T>(size_t, size_t, size_t, \
                                                 size_t, size_t);        \
     template void FreeRiccatiCuda<T>(RiccatiBatch<T>&);
-BSQP_INST(float)
-BSQP_INST(double)
-#undef BSQP_INST
+BOCQP_INST(float)
+BOCQP_INST(double)
+#undef BOCQP_INST
 
-}  // namespace bsqp
+}  // namespace bocqp

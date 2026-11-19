@@ -14,7 +14,7 @@
 #include "tests/random_problem.h"
 #include "tests/solve_osqp.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace test {
 namespace {
 
@@ -63,8 +63,8 @@ TEST_CASE_TEMPLATE("Admm CUDA vs OSQP", T, float, double) {
             N, H, n_x, n_u, dims.n_h, dims.n_c, /*seed=*/c);
         Admm(TestParameters<T>(), prob, /*stream=*/nullptr);
         CudaCheck(cudaDeviceSynchronize(), "Admm");
-        const std::vector<T> dx = Download(prob.dx, N * (H + 1) * n_x),
-                             du = Download(prob.du, N * H * n_u);
+        const std::vector<T> x = Download(prob.x, N * (H + 1) * n_x),
+                             u = Download(prob.u, N * H * n_u);
         const std::vector<int32_t> status = Download(prob.status, N);
         FreeAdmmCuda(prob);
 
@@ -80,15 +80,15 @@ TEST_CASE_TEMPLATE("Admm CUDA vs OSQP", T, float, double) {
             INFO("item " << i);
             REQUIRE(ref.status[i] == OSQP_SOLVED);
             CHECK(status[i] == static_cast<int32_t>(AdmmStatus::kSolved));
-            CHECK(MaxRelDiff(&dx[i * (H + 1) * n_x], &ref.dx[i * (H + 1) * n_x],
+            CHECK(MaxRelDiff(&x[i * (H + 1) * n_x], &ref.x[i * (H + 1) * n_x],
                              (H + 1) * n_x) <= Tolerance<T>::kOsqp);
-            CHECK(MaxRelDiff(&du[i * H * n_u], &ref.du[i * H * n_u], H * n_u) <=
+            CHECK(MaxRelDiff(&u[i * H * n_u], &ref.u[i * H * n_u], H * n_u) <=
                   Tolerance<T>::kOsqp);
         }
     }
 }
 
-// As "Admm CPU KKT": the GPU solution (dx, du, mu, nu, ksi, status) is copied
+// As "Admm CPU KKT": the GPU solution (x, u, mu, nu, ksi, status) is copied
 // into a host problem built from the same seed and checked there.
 TEST_CASE_TEMPLATE("Admm CUDA KKT", T, float, double) {
     if (!HaveCudaDevice()) {
@@ -108,8 +108,8 @@ TEST_CASE_TEMPLATE("Admm CUDA KKT", T, float, double) {
 
         AdmmProblemBatched<T> host =
             MakeRandomAdmmCpu<T>(N, H, n_x, n_u, n_h, n_c, /*seed=*/c);
-        CopyToHost(host.dx, prob.dx, N * (H + 1) * n_x);
-        CopyToHost(host.du, prob.du, N * H * n_u);
+        CopyToHost(host.x, prob.x, N * (H + 1) * n_x);
+        CopyToHost(host.u, prob.u, N * H * n_u);
         CopyToHost(host.mu, prob.mu, N * (H + 1) * n_x);
         CopyToHost(host.nu, prob.nu, N * H * n_h);
         CopyToHost(host.ksi, prob.ksi, N * (H + 1) * n_c);
@@ -134,4 +134,4 @@ TEST_CASE_TEMPLATE("Admm CUDA KKT", T, float, double) {
 
 }  // namespace
 }  // namespace test
-}  // namespace bsqp
+}  // namespace bocqp

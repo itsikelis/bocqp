@@ -8,7 +8,7 @@
 
 #include <cuda_runtime.h>
 
-namespace bsqp {
+namespace bocqp {
 namespace cuda {
 
 inline void CudaCheck(cudaError_t e, const char* what) {
@@ -50,6 +50,6 @@ int ThreadsPerItem(Kernel kernel, int n_batch, int n_dim, size_t smem,
 }
 
 }  // namespace cuda
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // SRC_CUDA_LAUNCH_CUH_

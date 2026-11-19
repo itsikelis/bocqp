@@ -1,21 +1,21 @@
-#ifndef BSQP_RICCATI_H_
-#define BSQP_RICCATI_H_
+#ifndef BOCQP_RICCATI_H_
+#define BOCQP_RICCATI_H_
 
 #include <cstddef>
 
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
 #include <cuda_runtime_api.h>
 #endif
 
 // Marks functions callable from both host and device code; empty when the
 // header is compiled without nvcc.
 #ifdef __CUDACC__
-#define BSQP_HD __host__ __device__
+#define BOCQP_HD __host__ __device__
 #else
-#define BSQP_HD
+#define BOCQP_HD
 #endif
 
-namespace bsqp {
+namespace bocqp {
 
 // All arrays are contiguous, batch-major, row-major.
 // horizon is the number of control stages k = 0..horizon-1; the states live on
@@ -50,15 +50,15 @@ struct Riccati {
     T* R;  // [n_batch, horizon, n_u, n_u]
     T* r;  // [n_batch, horizon, n_u]
     T* S;  // [n_batch, horizon, n_u, n_x]
-    // Optional stage equalities C dx + D du + d = 0, only read when n_h > 0
+    // Optional stage equalities C x + D u + d = 0, only read when n_h > 0
     // (equality-constrained recursion); n_h = 0 and nullptrs when absent.
     T* C = nullptr;  // [n_batch, horizon, n_h, n_x]
     T* D = nullptr;  // [n_batch, horizon, n_h, n_u]
     T* d = nullptr;  // [n_batch, horizon, n_h]
 
     // Solution //
-    T* dx;  // [n_batch, horizon+1, n_x]
-    T* du;  // [n_batch, horizon, n_u]
+    T* x;   // [n_batch, horizon+1, n_x]
+    T* u;   // [n_batch, horizon, n_u]
     T* Ku;  // [n_batch, horizon, n_u, n_x]
     T* ku;  // [n_batch, horizon, n_u]
     T* P;   // [n_batch, horizon+1, n_x,n_x]
@@ -78,7 +78,7 @@ struct Riccati {
     int* piv;  // [n_batch, horizon, n_ext] LU pivots, used when n_h > 0
 
     // View of batch item i.
-    BSQP_HD Riccati<T, false> Item(size_t i) const {
+    BOCQP_HD Riccati<T, false> Item(size_t i) const {
         const size_t H = horizon;
         const size_t n_ext = n_u + n_h;
 
@@ -106,8 +106,8 @@ struct Riccati {
         s.d = d + i * H * n_h;
 
         // Solution views
-        s.dx = dx + i * (H + 1) * n_x;
-        s.du = du + i * H * n_u;
+        s.x = x + i * (H + 1) * n_x;
+        s.u = u + i * H * n_u;
         s.Ku = Ku + i * H * n_u * n_x;
         s.ku = ku + i * H * n_u;
         s.P = P + i * (H + 1) * n_x * n_x;
@@ -155,8 +155,8 @@ void ForEachRiccatiArray(RiccatiBatch<T>& r, F&& f) {
     f(r.D, N * H * nh * nu);
     f(r.d, N * H * nh);
     // Solution
-    f(r.dx, N * (H + 1) * nx);
-    f(r.du, N * H * nu);
+    f(r.x, N * (H + 1) * nx);
+    f(r.u, N * H * nu);
     f(r.Ku, N * H * nu * nx);
     f(r.ku, N * H * nu);
     f(r.P, N * (H + 1) * nx * nx);
@@ -207,7 +207,7 @@ void RiccatiBackwardLinearItem(const RiccatiItem<T>& r);
 
 }  // namespace cpu
 
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
 
 template <class T>
 void RiccatiBackwardBatch(const RiccatiBatch<T>& r, cudaStream_t stream);
@@ -225,7 +225,7 @@ template <class T>
 void FreeRiccatiCuda(RiccatiBatch<T>& r);
 
 // Block-cooperative device functions, only visible to nvcc: host compilers
-// see BSQP_HAVE_CUDA too (through the bsqp_cuda target) but not __device__.
+// see BOCQP_HAVE_CUDA too (through the bocqp_cuda target) but not __device__.
 #ifdef __CUDACC__
 namespace cuda {
 
@@ -239,8 +239,8 @@ __device__ void RiccatiBackwardLinearItem(const RiccatiItem<T>& r);
 }  // namespace cuda
 #endif  // __CUDACC__
 
-#endif  // BSQP_HAVE_CUDA
+#endif  // BOCQP_HAVE_CUDA
 
-}  // namespace bsqp
+}  // namespace bocqp
 
-#endif  // BSQP_RICCATI_H_
+#endif  // BOCQP_RICCATI_H_

@@ -24,18 +24,18 @@
 
 #include <nanobind/ndarray.h>
 
-#include "bsqp/riccati.h"
+#include "bocqp/riccati.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace bindings {
 
 namespace nb = nanobind;
 
 [[noreturn]] inline void ThrowNoCuda() {
-    throw std::runtime_error("bsqp was built without CUDA support");
+    throw std::runtime_error("bocqp was built without CUDA support");
 }
 
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
 inline void CudaCheck(cudaError_t e, const char* what) {
     if (e != cudaSuccess)
         throw std::runtime_error(std::string(what) + ": " +
@@ -77,7 +77,7 @@ template <class S>
 nb::capsule OwnArrays(Owned<S>* o) {
     return nb::capsule(o, [](void* p) noexcept {
         auto* owned = static_cast<Owned<S>*>(p);
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
         if (owned->cuda) {
             int prev = 0;
             cudaGetDevice(&prev);
@@ -137,7 +137,7 @@ nb::object MakeHandle(Make&& make, void (*free)(S<T>&), bool cuda, int device,
                       Fields&& fields) {
     auto* owned = new Owned<S<T>>{S<T>{}, cuda, device, free};
     try {
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
         if (cuda) {
             DeviceGuard guard(device);
             owned->s = make();
@@ -211,7 +211,7 @@ void DefCommon(nb::class_<Handle<S>>& cls) {
 template <template <class> class S, class Cpu, class Cuda>
 void Solve(const Handle<S>& h, uintptr_t stream, Cpu&& cpu, Cuda&& cuda) {
     if (h.IsCuda()) {
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
         nb::gil_scoped_release release;
         DeviceGuard guard(h.Device());
         // Python passes the stream as an integer handle.
@@ -229,6 +229,6 @@ void Solve(const Handle<S>& h, uintptr_t stream, Cpu&& cpu, Cuda&& cuda) {
 }
 
 }  // namespace bindings
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // BINDINGS_COMMON_H_

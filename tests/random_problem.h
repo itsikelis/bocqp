@@ -18,9 +18,9 @@
 #include <string>
 #include <vector>
 
-#include "bsqp/admm.h"
+#include "bocqp/admm.h"
 
-namespace bsqp {
+namespace bocqp {
 namespace test {
 
 struct ProblemDims {
@@ -172,7 +172,7 @@ inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
     rng.Fill(&p.q);
     rng.Fill(&p.r);
 
-    // The stage equalities fix du given dx (D du = -C dx - d). With n_h close
+    // The stage equalities fix u given x (D u = -C x - d). With n_h close
     // to n_u the closed loop A - B D^-1 C is forced; with random blocks it is
     // unstable and the rollout blows up over the horizon. So every equality
     // row j acts mostly on control j (unit entry plus small noise) and only
@@ -189,33 +189,33 @@ inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
     rng.Fill(&p.N);
     rng.Fill(&p.n, 0.1);
 
-    // Anchor: random controls rolled out from dx_0 = 0 (the solver fixes dx_0).
+    // Anchor: random controls rolled out from x_0 = 0 (the solver fixes x_0).
     // d makes the anchor satisfy the stage equalities, and the bounds are a
-    // random box around its row values v = M dx + N du + n, with some rows
+    // random box around its row values v = M x + N u + n, with some rows
     // one-sided.
-    std::vector<double> dx((H + 1) * nx), du(H * nu), v(nc);
+    std::vector<double> x((H + 1) * nx), u(H * nu), v(nc);
     for (size_t i = 0; i < nb; ++i) {
-        std::fill(dx.begin(), dx.end(), 0.0);
-        for (double& x : du) x = 0.5 * rng.Normal();
+        std::fill(x.begin(), x.end(), 0.0);
+        for (double& ui : u) ui = 0.5 * rng.Normal();
         for (size_t k = 0; k < H; ++k) {
             const size_t ik = i * H + k;
-            double* next = &dx[(k + 1) * nx];
+            double* next = &x[(k + 1) * nx];
             std::copy_n(&p.b[ik * nx], nx, next);
-            MatVec(&p.A[ik * nx * nx], nx, nx, &dx[k * nx], next, true);
-            MatVec(&p.B[ik * nx * nu], nx, nu, &du[k * nu], next, true);
+            MatVec(&p.A[ik * nx * nx], nx, nx, &x[k * nx], next, true);
+            MatVec(&p.B[ik * nx * nu], nx, nu, &u[k * nu], next, true);
             if (nh > 0) {
                 double* dk = &p.d[ik * nh];
-                MatVec(&p.C[ik * nh * nx], nh, nx, &dx[k * nx], dk, false);
-                MatVec(&p.D[ik * nh * nu], nh, nu, &du[k * nu], dk, true);
+                MatVec(&p.C[ik * nh * nx], nh, nx, &x[k * nx], dk, false);
+                MatVec(&p.D[ik * nh * nu], nh, nu, &u[k * nu], dk, true);
                 for (size_t j = 0; j < nh; ++j) dk[j] = -dk[j];
             }
         }
         for (size_t k = 0; k <= H && nc > 0; ++k) {
             const size_t ik = i * (H + 1) + k;
             std::copy_n(&p.n[ik * nc], nc, v.data());
-            MatVec(&p.M[ik * nc * nx], nc, nx, &dx[k * nx], v.data(), true);
+            MatVec(&p.M[ik * nc * nx], nc, nx, &x[k * nx], v.data(), true);
             if (k < H)
-                MatVec(&p.N[(i * H + k) * nc * nu], nc, nu, &du[k * nu],
+                MatVec(&p.N[(i * H + k) * nc * nu], nc, nu, &u[k * nu],
                        v.data(), true);
             for (size_t j = 0; j < nc; ++j) {
                 double lo = v[j] - rng.Uniform(0.05, 0.55);
@@ -277,7 +277,7 @@ AdmmProblemBatched<T> MakeRandomAdmmCpu(size_t n_batch, size_t horizon,
     return prob;
 }
 
-#ifdef BSQP_HAVE_CUDA
+#ifdef BOCQP_HAVE_CUDA
 
 // As MakeRandomAdmmCpu, in device memory: the same seed gives the same batch.
 // Release with FreeAdmmCuda.
@@ -303,9 +303,9 @@ AdmmProblemBatched<T> MakeRandomAdmmCuda(size_t n_batch, size_t horizon,
     return prob;
 }
 
-#endif  // BSQP_HAVE_CUDA
+#endif  // BOCQP_HAVE_CUDA
 
 }  // namespace test
-}  // namespace bsqp
+}  // namespace bocqp
 
 #endif  // TESTS_RANDOM_PROBLEM_H_
