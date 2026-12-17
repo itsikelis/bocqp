@@ -1,4 +1,5 @@
-// Reference solution of an AdmmProblem with OSQP, one sparse QP per batch item.
+// Reference solution of an AdmmProblem or IpmProblem with OSQP, one sparse QP
+// per batch item.
 //
 // Variables z = [x_0, u_0, x_1, u_1, ..., x_{H-1}, u_{H-1}, x_H] and
 //   min  sum_k 1/2 x_k^T Q_k x_k + u_k^T S_k x_k + 1/2 u_k^T R_k u_k
@@ -80,8 +81,8 @@ inline OSQPFloat ClampInf(double v) {
 // Solves every item of prob (host pointers, e.g. from MakeRandomAdmmCpu) to
 // eps_abs = eps_rel = eps, optionally polishing the result (which makes it
 // accurate well beyond eps).
-template <class T>
-OsqpSolution SolveOsqp(const AdmmProblemBatched<T>& prob, double eps = 1e-9,
+template <class T, template <class, bool> class Problem>
+OsqpSolution SolveOsqp(const Problem<T, true>& prob, double eps = 1e-9,
                        bool polishing = true) {
     const size_t H = prob.horizon, nx = prob.n_x, nu = prob.n_u, nh = prob.n_h,
                  nc = prob.n_c, nxu = nx + nu;
@@ -104,7 +105,7 @@ OsqpSolution SolveOsqp(const AdmmProblemBatched<T>& prob, double eps = 1e-9,
     settings->polishing = polishing ? 1 : 0;
 
     for (size_t item = 0; item < prob.n_batch; ++item) {
-        const AdmmProblemItem<T> p = prob.Item(item);
+        const Problem<T, false> p = prob.Item(item);
 
         // Cost: upper triangle of the stage blocks [[Q, S^T], [S, R]].
         internal::Triplets P;

@@ -52,7 +52,10 @@ struct IpmParameters {
 
     T alpha_min = T(1e-12);  // smallest step length
     T mu0 = T(10);           // initial multiplier * slack
-    T tau_min = T(1e-16);    // smallest target for multiplier * slack
+    // Smallest target for multiplier * slack. <= 0 means 1e-16 in double and
+    // tol_comp / 10 in float, where driving the products further down only
+    // costs accuracy in the stationarity.
+    T tau_min = T(0);
     // Lower bounds on the multipliers and slacks, which limit the conditioning
     // of the late iterations. <= 0 means 1e-16 in double, 1e-8 in float.
     T lam_min = T(0);

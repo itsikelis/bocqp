@@ -24,7 +24,13 @@ if(Eigen3_VERSION VERSION_LESS 3.4)
   message(FATAL_ERROR "Eigen 3.4 or newer is required, found ${Eigen3_VERSION}")
 endif()
 
-add_library(bocqp_cpu STATIC src/cpu/riccati_cpu.cc src/cpu/admm_cpu.cc)
+add_library(
+  bocqp_cpu
+  STATIC
+  src/cpu/riccati_cpu.cc
+  src/cpu/admm_cpu.cc
+  src/cpu/ipm_cpu.cc
+)
 target_include_directories(bocqp_cpu PUBLIC include PRIVATE src)
 target_link_libraries(bocqp_cpu PRIVATE OpenMP::OpenMP_CXX Eigen3::Eigen)
 # Parallelism is over the batch; keep Eigen itself single-threaded.
