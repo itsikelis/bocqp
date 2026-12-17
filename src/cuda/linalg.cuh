@@ -29,13 +29,16 @@ __device__ void Gemm(int m, int n, int k, const T* A, int lda, const T* B,
 }
 
 // In-place lower Cholesky A = L L^T (only the lower triangle is
-// referenced/updated).
+// referenced/updated). Returns false if A is not numerically positive definite
+// or not finite (the factor is then unusable); block-uniform.
 template <class T>
-__device__ void CholFactor(T* A, int n, int ld) {
+__device__ bool CholFactor(T* A, int n, int ld) {
+    bool ok = true;
     for (int j = 0; j < n; ++j) {
         if (threadIdx.x == 0) A[j * ld + j] = sqrt(A[j * ld + j]);
         __syncthreads();
-        const T d = A[j * ld + j];
+        const T d = A[j * ld + j];  // NaN if the pivot was negative
+        ok = ok && d > T(0) && isfinite(d);
         for (int i = j + 1 + threadIdx.x; i < n; i += blockDim.x)
             A[i * ld + j] /= d;
         __syncthreads();
@@ -46,6 +49,7 @@ __device__ void CholFactor(T* A, int n, int ld) {
         }
         __syncthreads();
     }
+    return ok;
 }
 
 // X (n x nrhs) <- (L L^T)^{-1} X using the factor from CholFactor.
@@ -69,9 +73,11 @@ __device__ void CholSolve(const T* L, int n, int ldl, T* X, int nrhs, int ldx) {
 
 // In-place LU with partial pivoting, P A = L U (unit-lower L below the
 // diagonal, U on and above). piv[j] is the row swapped with row j at step j; it
-// may live in global memory.
+// may live in global memory. Returns false on a zero or non-finite pivot;
+// block-uniform.
 template <class T>
-__device__ void LuFactor(T* A, int n, int lda, int* piv) {
+__device__ bool LuFactor(T* A, int n, int lda, int* piv) {
+    bool ok = true;
     for (int j = 0; j < n; ++j) {
         if (threadIdx.x == 0) {
             int p = j;
@@ -96,6 +102,7 @@ __device__ void LuFactor(T* A, int n, int lda, int* piv) {
         }
         __syncthreads();
         const T d = A[j * lda + j];
+        ok = ok && d != T(0) && isfinite(d);
         for (int i = j + 1 + threadIdx.x; i < n; i += blockDim.x)
             A[i * lda + j] /= d;
         __syncthreads();
@@ -106,6 +113,7 @@ __device__ void LuFactor(T* A, int n, int lda, int* piv) {
         }
         __syncthreads();
     }
+    return ok;
 }
 
 // X (n x nrhs) <- A^{-1} X using the factor and pivots from LuFactor.

@@ -198,8 +198,9 @@ void FreeRiccatiCpu(RiccatiBatch<T>& r);
 
 namespace cpu {
 
+// Returns false if a stage factorization failed.
 template <class T>
-void RiccatiBackwardItem(const RiccatiItem<T>& r);
+bool RiccatiBackwardItem(const RiccatiItem<T>& r);
 template <class T>
 void RiccatiForwardItem(const RiccatiItem<T>& r);
 template <class T>
@@ -229,8 +230,9 @@ void FreeRiccatiCuda(RiccatiBatch<T>& r);
 #ifdef __CUDACC__
 namespace cuda {
 
+// Returns false if a stage factorization failed.
 template <class T>
-__device__ void RiccatiBackwardItem(const RiccatiItem<T>& r);
+__device__ bool RiccatiBackwardItem(const RiccatiItem<T>& r);
 template <class T>
 __device__ void RiccatiForwardItem(const RiccatiItem<T>& r);
 template <class T>

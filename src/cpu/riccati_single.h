@@ -17,10 +17,14 @@ namespace bocqp {
 namespace cpu {
 
 // Backward pass: Ku, ku, P, p (and Knu, knu); keeps the factor of R_ext of
-// stage k in r.fac (pivots in r.piv) for RiccatiBackwardLinearItem.
+// stage k in r.fac (pivots in r.piv) for RiccatiBackwardLinearItem. Returns
+// false if a stage factorization failed (see la::CholFactor, la::LuFactor), in
+// which case the outputs are unusable. With has_eq the LU does not notice an
+// R' that is not positive definite.
 template <class T>
-void RiccatiBackwardItem(const RiccatiItem<T>& r) {
+bool RiccatiBackwardItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
+    bool ok = true;
 
     const int horizon = r.horizon;
     const int n_x = r.n_x;
@@ -90,10 +94,10 @@ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
 
         // [K_ext | k_ext] = -R_ext^{-1} [S_ext | r_ext]
         if (has_eq) {
-            la::LuFactor(rext_k, n_ext, pv);
+            ok = la::LuFactor(rext_k, n_ext, pv) && ok;
             la::LuSolve(rext_k, pv, n_ext, W);
         } else {
-            la::CholFactor(rext_k, n_u);
+            ok = la::CholFactor(rext_k, n_u) && ok;
             la::CholSolve(rext_k, n_u, W);
         }
         W = -W;
@@ -114,6 +118,7 @@ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
             VecMap<T>(r.knu + k * n_h, n_h) = W.col(n_x).tail(n_h);
         }
     }
+    return ok;
 }
 
 // Forward pass from x_0 = 0, then mu_k = P_k x_k + p_k (and nu_k = Knu_k

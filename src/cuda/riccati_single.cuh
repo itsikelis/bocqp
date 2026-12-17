@@ -16,10 +16,14 @@ namespace bocqp {
 namespace cuda {
 
 // Backward pass: Ku, ku, P, p (and Knu, knu); keeps the factor of R_ext of
-// stage k in r.fac (pivots in r.piv) for RiccatiBackwardLinearItem.
+// stage k in r.fac (pivots in r.piv) for RiccatiBackwardLinearItem. Returns
+// false if a stage factorization failed (see la::CholFactor, la::LuFactor), in
+// which case the outputs are unusable. With has_eq the LU does not notice an
+// R' that is not positive definite.
 template <class T>
-__device__ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
+__device__ bool RiccatiBackwardItem(const RiccatiItem<T>& r) {
     bool has_eq = r.n_h > 0;
+    bool ok = true;
 
     const int tid = threadIdx.x, n_threads = blockDim.x;
     const int horizon = r.horizon;
@@ -110,10 +114,10 @@ __device__ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
         __syncthreads();
 
         if (has_eq) {
-            la::LuFactor(Rext, n_ext, n_ext, pv);
+            ok = la::LuFactor(Rext, n_ext, n_ext, pv) && ok;
             la::LuSolve(Rext, pv, n_ext, n_ext, W, n_cols, n_cols);
         } else {
-            la::CholFactor(Rext, n_u, n_u);
+            ok = la::CholFactor(Rext, n_u, n_u) && ok;
             la::CholSolve(Rext, n_u, n_u, W, n_cols, n_cols);
         }
 
@@ -149,6 +153,7 @@ __device__ void RiccatiBackwardItem(const RiccatiItem<T>& r) {
         }
         __syncthreads();
     }
+    return ok;
 }
 
 // Forward pass from x_0 = 0, then mu_k = P_k x_k + p_k (and nu_k = Knu_k
