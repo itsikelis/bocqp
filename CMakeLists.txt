@@ -47,7 +47,13 @@ if(BOCQP_ENABLE_CUDA)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
-  add_library(bocqp_cuda STATIC src/cuda/riccati_cuda.cu src/cuda/admm_cuda.cu)
+  add_library(
+    bocqp_cuda
+    STATIC
+    src/cuda/riccati_cuda.cu
+    src/cuda/admm_cuda.cu
+    src/cuda/ipm_cuda.cu
+  )
   target_include_directories(bocqp_cuda PUBLIC include PRIVATE src)
   set_target_properties(bocqp_cuda PROPERTIES CUDA_STANDARD 17)
   target_link_libraries(bocqp_cuda PUBLIC CUDA::cudart_static)

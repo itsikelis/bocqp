@@ -61,8 +61,8 @@ struct IpmParameters {
     T lam_min = T(0);
     T t_min = T(0);
 
-    // Rows with lb == ub have no interior, and their two sides together make the
-    // late iterations ill-conditioned. With this option, once both products
+    // Rows with lb == ub have no interior, and their two sides together make
+    // the late iterations ill-conditioned. With this option, once both products
     // multiplier * slack of such a row are small, only the side its net
     // multiplier pushes on is kept (as HPIPM). On random problems this solves
     // nearly all items in double, but only about half in float. C, D, d remain
