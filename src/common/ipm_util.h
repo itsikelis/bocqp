@@ -4,7 +4,10 @@
 // (solver_math.tex, Sec. "Interior Point Method"). Every constraint row has a
 // lower and an upper side, each with a multiplier lam and a slack t. A side
 // with an infinite bound is inactive: lam = 0, t = 1, and its residuals and
-// steps are 0, so it drops out of every sum below.
+// steps are 0, so it drops out of every sum. The active sides are kept in
+// IpmProblem::sides.
+#include <cstdint>
+
 #include "bocqp/ipm.h"
 #include "common/math_util.h"
 
@@ -15,6 +18,18 @@ constexpr double kIpmInitSlack = 0.1;
 // Keep the corrector step only if its gap is at most this multiple of the
 // predictor's.
 constexpr double kIpmMaxCorrectorGap = 2.0;
+
+// Bits of IpmProblem::sides.
+constexpr int8_t kLowerSide = 1;
+constexpr int8_t kUpperSide = 2;
+constexpr int8_t kNeverMask = 4;  // mask_equal_bounds: was masked before
+
+// mask_equal_bounds: a side is dropped once both products lam * t of the row
+// are below kIpmMaskGap. It comes back with kIpmUnmaskValue as multiplier and
+// slack, at the latest when the slack of the side kept exceeds kIpmUnmaskSlack.
+constexpr double kIpmMaskGap = 1e-4;
+constexpr double kIpmUnmaskSlack = 1e-4;
+constexpr double kIpmUnmaskValue = 0.1;
 
 // Convergence measures of one iterate (inf-norms, NaN -> inf), the mean
 // complementarity gap, and the scales of the relative tolerances.
@@ -72,6 +87,48 @@ BOCQP_HD T DampStep(T alpha) {
 template <class T>
 BOCQP_HD T MultiplierStep(T lam, T t, T dt, T comp) {
     return -(comp + lam * dt) / t;
+}
+
+// mask_equal_bounds for one row with lb == ub. Returns the change in the number
+// of active sides. A side dropped earlier comes back when the row moves away
+// from its bound (as HPIPM), or is off it by more than tol_ineq although the
+// product of the side kept has converged, i.e. the solution wants to leave
+// towards the dropped side. Both sides then stay, so that a row cannot drop and
+// restore them forever.
+template <class T>
+BOCQP_HD int UpdateEqualRowMask(const IpmParameters<T>& params, T* lam_l,
+                                T* lam_u, T* t_l, T* t_u, int8_t* sides) {
+    if (*sides & kNeverMask) return 0;
+    if (*sides == (kLowerSide | kUpperSide)) {
+        if (!(*lam_l * *t_l < T(kIpmMaskGap) && *lam_u * *t_u < T(kIpmMaskGap)))
+            return 0;
+        const T net = *lam_l - *lam_u;
+        const T floor = IpmFloor(params.lam_min);
+        if (net > T(0)) {
+            *sides = kLowerSide;
+            *lam_l = Max(net, floor);
+            *lam_u = T(0);
+            *t_u = T(1);
+        } else {
+            *sides = kUpperSide;
+            *lam_u = Max(-net, floor);
+            *lam_l = T(0);
+            *t_l = T(1);
+        }
+        return -1;
+    }
+    const bool lower = *sides == kLowerSide;
+    T* lam = lower ? lam_l : lam_u;
+    T* lam_off = lower ? lam_u : lam_l;
+    const T t = lower ? *t_l : *t_u;
+    const bool leaving = t > T(kIpmUnmaskSlack) ||
+                         (t > params.tol_ineq && *lam * t <= params.tol_comp);
+    if (!leaving) return 0;
+    *sides = kLowerSide | kUpperSide | kNeverMask;
+    *lam += T(kIpmUnmaskValue);
+    *lam_off = T(kIpmUnmaskValue);
+    *(lower ? t_u : t_l) = T(kIpmUnmaskValue);
+    return 1;
 }
 
 }  // namespace bocqp

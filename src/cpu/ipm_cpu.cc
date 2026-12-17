@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
 #include <type_traits>
 
@@ -54,10 +55,11 @@ int Initialize(const IpmParameters<T>& params, const IpmProblemItem<T>& prob) {
     };
     for (int idx = 0; idx < n_rows; ++idx) {
         const T g = prob.tmp[idx] + prob.n[idx];
-        init_side(!IsNegInf(prob.lb[idx]), g - prob.lb[idx], &prob.lam_l[idx],
-                  &prob.t_l[idx]);
-        init_side(!IsPosInf(prob.ub[idx]), prob.ub[idx] - g, &prob.lam_u[idx],
-                  &prob.t_u[idx]);
+        const bool lower = !IsNegInf(prob.lb[idx]);
+        const bool upper = !IsPosInf(prob.ub[idx]);
+        prob.sides[idx] = (lower ? kLowerSide : 0) | (upper ? kUpperSide : 0);
+        init_side(lower, g - prob.lb[idx], &prob.lam_l[idx], &prob.t_l[idx]);
+        init_side(upper, prob.ub[idx] - g, &prob.lam_u[idx], &prob.t_u[idx]);
     }
     return n_active;
 }
@@ -113,8 +115,8 @@ IpmResiduals<T> CalculateResiduals(const IpmProblemItem<T>& prob,
     T sum = T(0);
     for (int idx = 0; idx < n_rows; ++idx) {
         const T g = prob.tmp[idx] + prob.n[idx];
-        const bool lower = !IsNegInf(prob.lb[idx]);
-        const bool upper = !IsPosInf(prob.ub[idx]);
+        const bool lower = prob.sides[idx] & kLowerSide;
+        const bool upper = prob.sides[idx] & kUpperSide;
         const T res_lb = lower ? g - prob.lb[idx] - prob.t_l[idx] : T(0);
         const T res_ub = upper ? g - prob.ub[idx] + prob.t_u[idx] : T(0);
         prob.res_lb[idx] = res_lb;
@@ -122,6 +124,10 @@ IpmResiduals<T> CalculateResiduals(const IpmProblemItem<T>& prob,
         abs_max(&r.ineq, &res_lb, 1);
         abs_max(&r.ineq, &res_ub, 1);
         if (lower || upper) abs_max(&r.norm_primal, &g, 1);
+        // A bound whose side is masked still has to hold.
+        const T off = std::max(lower ? T(0) : prob.lb[idx] - g,
+                               upper ? T(0) : g - prob.ub[idx]);
+        if (off > T(0)) abs_max(&r.ineq, &off, 1);
         const T comp_l = prob.lam_l[idx] * prob.t_l[idx],
                 comp_u = prob.lam_u[idx] * prob.t_u[idx];
         abs_max(&r.comp, &comp_l, 1);
@@ -143,11 +149,11 @@ void SetComplementarity(const IpmProblemItem<T>& prob, T target,
         const T c2_l = second_order ? prob.dlam_l[idx] * prob.dt_l[idx] : T(0);
         const T c2_u = second_order ? prob.dlam_u[idx] * prob.dt_u[idx] : T(0);
         prob.comp_l[idx] =
-            IsNegInf(prob.lb[idx])
+            !(prob.sides[idx] & kLowerSide)
                 ? T(0)
                 : prob.lam_l[idx] * prob.t_l[idx] + c2_l - target;
         prob.comp_u[idx] =
-            IsPosInf(prob.ub[idx])
+            !(prob.sides[idx] & kUpperSide)
                 ? T(0)
                 : prob.lam_u[idx] * prob.t_u[idx] + c2_u - target;
     }
@@ -202,8 +208,10 @@ T RecoverStep(const IpmProblemItem<T>& prob) {
     T alpha = T(1);
     for (int idx = 0; idx < n_rows; ++idx) {
         const T dg = prob.tmp[idx];
-        const T dt_l = IsNegInf(prob.lb[idx]) ? T(0) : dg + prob.res_lb[idx];
-        const T dt_u = IsPosInf(prob.ub[idx]) ? T(0) : -dg - prob.res_ub[idx];
+        const T dt_l =
+            !(prob.sides[idx] & kLowerSide) ? T(0) : dg + prob.res_lb[idx];
+        const T dt_u =
+            !(prob.sides[idx] & kUpperSide) ? T(0) : -dg - prob.res_ub[idx];
         const T dlam_l = MultiplierStep(prob.lam_l[idx], prob.t_l[idx], dt_l,
                                         prob.comp_l[idx]);
         const T dlam_u = MultiplierStep(prob.lam_u[idx], prob.t_u[idx], dt_u,
@@ -253,15 +261,29 @@ void TakeStep(const IpmParameters<T>& params, const IpmProblemItem<T>& prob,
     axpy(n_rows, prob.dt_l, prob.t_l);
     axpy(n_rows, prob.dt_u, prob.t_u);
     for (int idx = 0; idx < n_rows; ++idx) {
-        if (!IsNegInf(prob.lb[idx])) {
+        if ((prob.sides[idx] & kLowerSide)) {
             prob.lam_l[idx] = std::max(prob.lam_l[idx], lam_min);
             prob.t_l[idx] = std::max(prob.t_l[idx], t_min);
         }
-        if (!IsPosInf(prob.ub[idx])) {
+        if ((prob.sides[idx] & kUpperSide)) {
             prob.lam_u[idx] = std::max(prob.lam_u[idx], lam_min);
             prob.t_u[idx] = std::max(prob.t_u[idx], t_min);
         }
     }
+}
+
+// mask_equal_bounds: drops or restores sides of the rows with lb == ub. Returns
+// the number of active sides.
+template <class T>
+int UpdateMasks(const IpmParameters<T>& params, const IpmProblemItem<T>& prob,
+                int n_active) {
+    const int n_rows = (prob.horizon + 1) * prob.n_c;
+    for (int idx = 0; idx < n_rows; ++idx)
+        if (prob.lb[idx] == prob.ub[idx])
+            n_active += UpdateEqualRowMask(params, &prob.lam_l[idx],
+                                           &prob.lam_u[idx], &prob.t_l[idx],
+                                           &prob.t_u[idx], &prob.sides[idx]);
+    return n_active;
 }
 
 // One predictor-corrector iteration from the residuals res of the current
@@ -318,7 +340,7 @@ void Run(const IpmParameters<T>& params, const IpmProblemBatched<T>& prob) {
             // augmented cost, writes the step.
             const RiccatiItem<T> riccati_i = MakeRiccati(params, prob_i);
 
-            const int n_active = Initialize(params, prob_i);
+            int n_active = Initialize(params, prob_i);
             IpmStatus status = IpmStatus::kRunning;
             IpmResiduals<T> res;
             int it = 0;  // iterations performed
@@ -334,6 +356,8 @@ void Run(const IpmParameters<T>& params, const IpmProblemBatched<T>& prob) {
                     status = Iterate(params, prob_i, riccati_i, res, n_active);
                 if (status != IpmStatus::kRunning) break;
                 ++it;
+                if (params.mask_equal_bounds)
+                    n_active = UpdateMasks(params, prob_i, n_active);
             }
 
             *prob_i.iters = it;

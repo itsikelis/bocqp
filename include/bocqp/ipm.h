@@ -61,6 +61,14 @@ struct IpmParameters {
     T lam_min = T(0);
     T t_min = T(0);
 
+    // Rows with lb == ub have no interior, and their two sides together make the
+    // late iterations ill-conditioned. With this option, once both products
+    // multiplier * slack of such a row are small, only the side its net
+    // multiplier pushes on is kept (as HPIPM). On random problems this solves
+    // nearly all items in double, but only about half in float. C, D, d remain
+    // the robust way to impose equalities.
+    bool mask_equal_bounds = false;
+
     IpmWarmStart warm_start = IpmWarmStart::kCold;
     // kPrimalDual: the multipliers and slacks read on entry are raised to this
     // value.
@@ -83,8 +91,8 @@ struct IpmProblem {
     // Same fields as AdmmProblem: LQR with optional stage equalities and the
     // stage inequalities lb_k <= M_k x_k + N_k u_k + n_k <= ub_k. The terminal
     // stage (k = horizon) has no control, so only M is used there. Infinite
-    // bounds are allowed. Prefer C, D, d over rows with lb == ub, which leave
-    // the method no interior.
+    // bounds are allowed. Rows with lb == ub are not solved reliably, above all
+    // in float: use C, D, d, or see IpmParameters::mask_equal_bounds.
     //
     // Dynamics
     T* A;  // [n_batch, horizon, n_x, n_x]
@@ -119,7 +127,7 @@ struct IpmProblem {
     T* ksi;           // [n_batch, horizon+1, n_c] lam_u - lam_l, the signed
                       // multiplier of AdmmProblem (output only)
     // Multipliers (> 0) and slacks (> 0) of the two sides of each row; 0 and 1
-    // on a side with an infinite bound.
+    // on a side with an infinite bound (or masked, see mask_equal_bounds).
     T* lam_l;  // [n_batch, horizon+1, n_c]
     T* lam_u;  // [n_batch, horizon+1, n_c]
     T* t_l;    // [n_batch, horizon+1, n_c] M x + N u + n - lb
@@ -171,14 +179,16 @@ struct IpmProblem {
     T* comp_l;  // [n_batch, horizon+1, n_c]
     T* comp_u;  // [n_batch, horizon+1, n_c]
     // Newton step
-    T* dx;      // [n_batch, horizon+1, n_x]
-    T* du;      // [n_batch, horizon, n_u]
-    T* dmu;     // [n_batch, horizon+1, n_x]
-    T* dnu;     // [n_batch, horizon, n_h]
-    T* dt_l;    // [n_batch, horizon+1, n_c]
-    T* dt_u;    // [n_batch, horizon+1, n_c]
-    T* dlam_l;  // [n_batch, horizon+1, n_c]
-    T* dlam_u;  // [n_batch, horizon+1, n_c]
+    T* dx;          // [n_batch, horizon+1, n_x]
+    T* du;          // [n_batch, horizon, n_u]
+    T* dmu;         // [n_batch, horizon+1, n_x]
+    T* dnu;         // [n_batch, horizon, n_h]
+    T* dt_l;        // [n_batch, horizon+1, n_c]
+    T* dt_u;        // [n_batch, horizon+1, n_c]
+    T* dlam_l;      // [n_batch, horizon+1, n_c]
+    T* dlam_u;      // [n_batch, horizon+1, n_c]
+    int8_t* sides;  // [n_batch, horizon+1, n_c] active sides of each row: bit 0
+                    // lower, bit 1 upper
     // Scratch, one value per constraint row
     T* weight;  // [n_batch, horizon+1, n_c] lam_l / t_l + lam_u / t_u
     T* tmp;     // [n_batch, horizon+1, n_c]
@@ -276,6 +286,7 @@ struct IpmProblem {
         s.dt_u = dt_u + i * (H + 1) * n_c;
         s.dlam_l = dlam_l + i * (H + 1) * n_c;
         s.dlam_u = dlam_u + i * (H + 1) * n_c;
+        s.sides = sides + i * (H + 1) * n_c;
         s.weight = weight + i * (H + 1) * n_c;
         s.tmp = tmp + i * (H + 1) * n_c;
         s.stat_hess_x = stat_hess_x + i * n_x;
@@ -371,6 +382,7 @@ void ForEachIpmArray(IpmProblemBatched<T>& p, F&& f) {
     f(p.dt_u, N * (H + 1) * nc);
     f(p.dlam_l, N * (H + 1) * nc);
     f(p.dlam_u, N * (H + 1) * nc);
+    f(p.sides, N * (H + 1) * nc);
     f(p.weight, N * (H + 1) * nc);
     f(p.tmp, N * (H + 1) * nc);
     f(p.stat_hess_x, N * nx);

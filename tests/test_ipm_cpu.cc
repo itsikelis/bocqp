@@ -125,11 +125,10 @@ TEST_CASE_TEMPLATE("Ipm CPU without finite bounds", T, float, double) {
 }
 
 // The first row of every second stage is pinned to its value on another
-// feasible trajectory (the solution for a zero linear cost). Known limitation:
-// such rows have no interior, so a few items lose accuracy late and fail (in
-// float most do, hence double only); C, D, d are the robust alternative.
-TEST_CASE_TEMPLATE("Ipm CPU with lb == ub rows" * doctest::may_fail(), T,
-                   double) {
+// feasible trajectory (the solution for a zero linear cost). Such rows have no
+// interior: only double with mask_equal_bounds has to solve them all. Otherwise
+// items may fail, but must not be reported as solved when they are not.
+TEST_CASE_TEMPLATE("Ipm CPU with lb == ub rows", T, float, double) {
     for (size_t c = 0; c < kCases.size(); ++c) {
         const ProblemDims& d = kCases[c];
         // With n_h == n_u the controls have no freedom left to meet the rows.
@@ -155,8 +154,14 @@ TEST_CASE_TEMPLATE("Ipm CPU with lb == ub rows" * doctest::may_fail(), T,
                 p.lb[k * d.n_c] = p.ub[k * d.n_c] = g;
             }
         }
-        Ipm(TestIpmParameters<T>(), prob);
-        CheckSolved(prob);
+        for (const bool mask : {false, true}) {
+            INFO("mask_equal_bounds " << mask);
+            IpmParameters<T> params = TestIpmParameters<T>();
+            params.mask_equal_bounds = mask;
+            Ipm(params, prob);
+            const bool reliable = mask && std::is_same<T, double>::value;
+            CheckSolved(prob, reliable ? 0 : static_cast<int>(N));
+        }
         FreeIpmCpu(prob);
     }
 }
