@@ -9,6 +9,9 @@ batch item), in `float` or `double`:
 - **ADMM** (`include/bocqp/admm.h`): an OSQP-style ADMM for the LQR with stage
   inequalities `lb <= M x + N u + n <= ub`, which solves the inner LQR with
   the Riccati recursion at each iteration.
+- **IPM** (`include/bocqp/ipm.h`): a primal-dual interior point method for the
+  same QP, after [HPIPM](https://github.com/giaf/hpipm) (Mehrotra's
+  predictor-corrector), with one Riccati factorization per iteration.
 
 Each batch item is the QP
 
@@ -17,12 +20,12 @@ min  sum_{k<H} 1/2 x_k^T Q_k x_k + u_k^T S_k x_k + 1/2 u_k^T R_k u_k + q_k^T x_k
      + 1/2 x_H^T Q_H x_H + q_H^T x_H
 s.t. x_0 = 0,  x_{k+1} = A_k x_k + B_k u_k + b_k
      C_k x_k + D_k u_k + d_k = 0                    (optional, n_h rows)
-     lb_k <= M_k x_k + N_k u_k + n_k <= ub_k        (ADMM, n_c rows; terminal stage: M only)
+     lb_k <= M_k x_k + N_k u_k + n_k <= ub_k        (ADMM, IPM; n_c rows; terminal stage: M only)
 ```
 
-The ADMM returns the primal solution `x`, `u` together with the multipliers
-`mu` (dynamics), `nu` (equalities) and `ksi` (inequalities), plus per-item
-status, iteration count and residuals. The algorithms are derived in
+The ADMM and the IPM return the primal solution `x`, `u` together with the
+multipliers `mu` (dynamics), `nu` (equalities) and `ksi` (inequalities), plus
+per-item status, iteration count and residuals. The algorithms are derived in
 `docs/solver_math.tex`.
 
 ## Requirements
@@ -74,6 +77,20 @@ and `rho_bar` are read on entry, so the previous solution warm-starts the next
 solve. The Riccati solver follows the same pattern (`MakeRiccatiCpu`,
 `RiccatiBackwardBatch`, `RiccatiForwardBatch`).
 
+The IPM has the same problem fields and is used alike (`MakeIpmCpu`,
+`IpmParameters`, `Ipm`, `FreeIpmCpu`, and the `Cuda` variants). It needs far
+fewer iterations than the ADMM, each of them more expensive. Two differences:
+
+- It starts cold unless `IpmParameters::warm_start` asks for `kPrimal` or
+  `kPrimalDual`.
+- Inequality rows with `lb == ub` are not solved reliably, above all in
+  `float`: write them as equalities `C x + D u + d = 0`. If that is not
+  possible, `IpmParameters::mask_equal_bounds` solves nearly all such problems
+  in `double`, but only about half of them in `float`.
+
+In `float`, also loosen the tolerances and set `rel_tol` (e.g. all to `1e-4`,
+as `examples/python/di_ipm.py`).
+
 The examples solve batches of double integrators with input and velocity
 limits:
 
@@ -81,10 +98,13 @@ limits:
 |---------------------------------|----------------------|
 | `examples/cpu/di_lqr_cpu.cc`    | Riccati, CPU         |
 | `examples/cpu/di_admm_cpu.cc`   | ADMM, CPU            |
+| `examples/cpu/di_ipm_cpu.cc`    | IPM, CPU             |
 | `examples/cuda/di_lqr_cuda.cu`  | Riccati, GPU         |
 | `examples/cuda/di_admm_cuda.cu` | ADMM, GPU            |
+| `examples/cuda/di_ipm_cuda.cu`  | IPM, GPU             |
 | `examples/python/di_lqr.py`     | Riccati, Python      |
 | `examples/python/di_admm.py`    | ADMM, Python         |
+| `examples/python/di_ipm.py`     | IPM, Python          |
 
 ```sh
 ./build/di_admm_cpu

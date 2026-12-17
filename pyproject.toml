@@ -5,7 +5,7 @@ build-backend = "scikit_build_core.build"
 [project]
 name = "bocqp"
 version = "0.1.0"
-description = "Batched optimal control QP solver (Riccati/LQR and ADMM kernels)"
+description = "Batched optimal control QP solver (Riccati/LQR, ADMM and IPM)"
 requires-python = ">=3.10"
 # torch is used by the Python wrapper only; the C++ extension speaks DLPack.
 # numpy (dev) only silences the warning torch prints when it is missing.

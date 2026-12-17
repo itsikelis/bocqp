@@ -1,12 +1,12 @@
 #ifndef BINDINGS_COMMON_H_
 #define BINDINGS_COMMON_H_
-// Helpers shared by the Riccati and ADMM bindings.
+// Helpers shared by the Riccati, ADMM and IPM bindings.
 //
 // The bindings follow the C++ examples: a factory (MakeRiccatiCpu/Cuda,
-// MakeAdmmCpu/Cuda) allocates every array once, and the solve functions take
-// the resulting struct and allocate nothing. On the Python side the struct is
-// a Handle object. Its attributes are torch tensors that view the C++ arrays.
-// They are built once, at creation, and are filled in place
+// MakeAdmmCpu/Cuda, MakeIpmCpu/Cuda) allocates every array once, and the solve
+// functions take the resulting struct and allocate nothing. On the Python side
+// the struct is a Handle object. Its attributes are torch tensors that view the
+// C++ arrays. They are built once, at creation, and are filled in place
 // (prob.A[...] = ...). The arrays are freed when the handle and every view of
 // it are gone.
 // Python.h has to precede the standard headers.
@@ -62,9 +62,10 @@ class DeviceGuard {
 };
 #endif
 
-// The arrays of one factory-built struct S<T> (RiccatiBatch or
-// AdmmProblemBatched), owned by a capsule that frees them with the matching
-// Free function. The handle and every tensor view hold that capsule.
+// The arrays of one factory-built struct S<T> (RiccatiBatch,
+// AdmmProblemBatched or IpmProblemBatched), owned by a capsule that frees them
+// with the matching Free function. The handle and every tensor view hold that
+// capsule.
 template <class S>
 struct Owned {
     S s;
@@ -94,11 +95,12 @@ nb::capsule OwnArrays(Owned<S>* o) {
     });
 }
 
-// Python object for a factory-built struct template S (RiccatiBatch or
-// AdmmProblemBatched), in float32 or float64. Exactly one of f32 / f64 is set.
-// views maps each array name to its tensor (None when absent), built once;
-// DefArrays exposes them as read-only properties, so `h.A = x` raises instead
-// of silently detaching the attribute from the C++ array.
+// Python object for a factory-built struct template S (RiccatiBatch,
+// AdmmProblemBatched or IpmProblemBatched), in float32 or float64. Exactly one
+// of f32 / f64 is set. views maps each array name to its tensor (None when
+// absent), built once; DefArrays exposes them as read-only properties, so
+// `h.A = x` raises instead of silently detaching the attribute from the C++
+// array.
 template <template <class> class S>
 struct Handle {
     Owned<S<float>>* f32 = nullptr;

@@ -103,6 +103,7 @@ if(BOCQP_BUILD_PYTHON)
   set_target_properties(bocqp_cpu PROPERTIES POSITION_INDEPENDENT_CODE ON)
   nanobind_add_module(_bocqp NB_STATIC bindings/module.cc
                       bindings/riccati_bindings.cc bindings/admm_bindings.cc
+                      bindings/ipm_bindings.cc
   )
   target_include_directories(_bocqp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(_bocqp PRIVATE bocqp_cpu)

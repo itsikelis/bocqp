@@ -1,0 +1,255 @@
+// make_ipm_problem(n_batch, horizon, n_x, n_u, n_c, n_h, float32, cuda,
+// device): an IpmProblem handle from MakeIpmCpu / MakeIpmCuda.
+// ipm_batch(params, prob, stream): Ipm on the handle's arrays, which nothing
+// reallocates. IpmParameters is bocqp::IpmParameters<double>, converted to
+// float for float32 problems.
+// Python.h has to precede the standard headers.
+// clang-format off
+#include <nanobind/nanobind.h>
+// clang-format on
+
+#include <cstddef>
+#include <cstdint>
+#include <stdexcept>
+
+#include "bindings/common.h"
+#include "bocqp/ipm.h"
+
+namespace bocqp {
+namespace bindings {
+namespace {
+
+using IpmHandle = Handle<IpmProblemBatched>;
+using Params = IpmParameters<double>;
+
+// Every array of an IpmProblemBatched with its name and shape, in the order of
+// ForEachIpmArray.
+template <class T, class F>
+void IpmFields(IpmProblemBatched<T>& p, F&& f) {
+    const size_t N = p.n_batch, H = p.horizon, nx = p.n_x, nu = p.n_u,
+                 nh = p.n_h, nc = p.n_c, ne = p.n_u + p.n_h;
+    // Problem
+    f("A", p.A, {N, H, nx, nx});
+    f("B", p.B, {N, H, nx, nu});
+    f("b", p.b, {N, H, nx});
+    f("Q", p.Q, {N, H + 1, nx, nx});
+    f("q", p.q, {N, H + 1, nx});
+    f("R", p.R, {N, H, nu, nu});
+    f("r", p.r, {N, H, nu});
+    f("S", p.S, {N, H, nu, nx});
+    f("C", p.C, {N, H, nh, nx});
+    f("D", p.D, {N, H, nh, nu});
+    f("d", p.d, {N, H, nh});
+    f("M", p.M, {N, H + 1, nc, nx});
+    f("N", p.N, {N, H, nc, nu});
+    f("n", p.n, {N, H + 1, nc});
+    f("lb", p.lb, {N, H + 1, nc});
+    f("ub", p.ub, {N, H + 1, nc});
+    // Solution, residuals, logs
+    f("x", p.x, {N, H + 1, nx});
+    f("u", p.u, {N, H, nu});
+    f("mu", p.mu, {N, H + 1, nx});
+    f("nu", p.nu, {N, H, nh});
+    f("ksi", p.ksi, {N, H + 1, nc});
+    f("lam_l", p.lam_l, {N, H + 1, nc});
+    f("lam_u", p.lam_u, {N, H + 1, nc});
+    f("t_l", p.t_l, {N, H + 1, nc});
+    f("t_u", p.t_u, {N, H + 1, nc});
+    f("r_stat", p.r_stat, {N});
+    f("r_eq", p.r_eq, {N});
+    f("r_ineq", p.r_ineq, {N});
+    f("r_comp", p.r_comp, {N});
+    f("gap", p.gap, {N});
+    f("iters", p.iters, {N});
+    f("status", p.status, {N});
+    // Augmented cost
+    f("Qc", p.Qc, {N, H + 1, nx, nx});
+    f("qc", p.qc, {N, H + 1, nx});
+    f("Rc", p.Rc, {N, H, nu, nu});
+    f("rc", p.rc, {N, H, nu});
+    f("Sc", p.Sc, {N, H, nu, nx});
+    // Inner LQR
+    f("Ku", p.Ku, {N, H, nu, nx});
+    f("ku", p.ku, {N, H, nu});
+    f("P", p.P, {N, H + 1, nx, nx});
+    f("p", p.p, {N, H + 1, nx});
+    f("Knu", p.Knu, {N, H, nh, nx});
+    f("knu", p.knu, {N, H, nh});
+    f("PA", p.PA, {N, nx, nx});
+    f("PB", p.PB, {N, nx, nu});
+    f("lin", p.lin, {N, nx});
+    f("W", p.W, {N, ne, nx + 1});
+    f("Ws", p.Ws, {N, ne, nx + 1});
+    f("fac", p.fac, {N, H, ne, ne});
+    f("piv", p.piv, {N, H, ne});
+    // Newton residuals and step, scratch
+    f("res_x", p.res_x, {N, H + 1, nx});
+    f("res_u", p.res_u, {N, H, nu});
+    f("res_dyn", p.res_dyn, {N, H, nx});
+    f("res_eq", p.res_eq, {N, H, nh});
+    f("res_lb", p.res_lb, {N, H + 1, nc});
+    f("res_ub", p.res_ub, {N, H + 1, nc});
+    f("comp_l", p.comp_l, {N, H + 1, nc});
+    f("comp_u", p.comp_u, {N, H + 1, nc});
+    f("dx", p.dx, {N, H + 1, nx});
+    f("du", p.du, {N, H, nu});
+    f("dmu", p.dmu, {N, H + 1, nx});
+    f("dnu", p.dnu, {N, H, nh});
+    f("dt_l", p.dt_l, {N, H + 1, nc});
+    f("dt_u", p.dt_u, {N, H + 1, nc});
+    f("dlam_l", p.dlam_l, {N, H + 1, nc});
+    f("dlam_u", p.dlam_u, {N, H + 1, nc});
+    f("sides", p.sides, {N, H + 1, nc});
+    f("weight", p.weight, {N, H + 1, nc});
+    f("tmp", p.tmp, {N, H + 1, nc});
+    f("stat_hess_x", p.stat_hess_x, {N, nx});
+    f("stat_mult_x", p.stat_mult_x, {N, nx});
+    f("stat_hess_u", p.stat_hess_u, {N, nu});
+    f("stat_mult_u", p.stat_mult_u, {N, nu});
+}
+
+template <class T>
+nb::object Make(size_t n_batch, size_t horizon, size_t n_x, size_t n_u,
+                size_t n_c, size_t n_h, bool cuda, int device) {
+    auto fields = [](IpmProblemBatched<T>& p, auto&& f) { IpmFields(p, f); };
+    if (cuda) {
+#ifdef BOCQP_HAVE_CUDA
+        return MakeHandle<IpmProblemBatched, T>(
+            [&] {
+                return MakeIpmCuda<T>(n_batch, horizon, n_x, n_u, n_c, n_h);
+            },
+            &FreeIpmCuda<T>, true, device, fields);
+#else
+        ThrowNoCuda();
+#endif
+    }
+    return MakeHandle<IpmProblemBatched, T>(
+        [&] { return MakeIpmCpu<T>(n_batch, horizon, n_x, n_u, n_c, n_h); },
+        &FreeIpmCpu<T>, false, 0, fields);
+}
+
+nb::object MakeIpmProblemPy(size_t n_batch, size_t horizon, size_t n_x,
+                            size_t n_u, size_t n_c, size_t n_h, bool float32,
+                            bool cuda, int device) {
+    return float32
+               ? Make<float>(n_batch, horizon, n_x, n_u, n_c, n_h, cuda, device)
+               : Make<double>(n_batch, horizon, n_x, n_u, n_c, n_h, cuda,
+                              device);
+}
+
+void Check(const Params& p) {
+    const int warm_start = static_cast<int>(p.warm_start);
+    if (warm_start < 0 || warm_start > 2)
+        throw std::invalid_argument("warm_start must be an IpmWarmStart");
+    if (p.max_iter < 0) throw std::invalid_argument("max_iter must be >= 0");
+    if (!(p.tol_stat >= 0 && p.tol_eq >= 0 && p.tol_ineq >= 0 &&
+          p.tol_comp > 0 && p.rel_tol >= 0))
+        throw std::invalid_argument(
+            "need tol_stat, tol_eq, tol_ineq, rel_tol >= 0 and tol_comp > 0");
+    if (!(p.mu0 > 0 && p.warm_start_min > 0))
+        throw std::invalid_argument("mu0 and warm_start_min must be > 0");
+    if (!(p.tau_min < p.tol_comp))
+        throw std::invalid_argument("need tau_min < tol_comp");
+}
+
+// The parameters in the problem's precision (a copy on the stack).
+template <class T>
+IpmParameters<T> Cast(const Params& d) {
+    IpmParameters<T> p{};
+    p.riccati_gamma = T(d.riccati_gamma);
+    p.riccati_eps = T(d.riccati_eps);
+    p.tol_stat = T(d.tol_stat);
+    p.tol_eq = T(d.tol_eq);
+    p.tol_ineq = T(d.tol_ineq);
+    p.tol_comp = T(d.tol_comp);
+    p.rel_tol = T(d.rel_tol);
+    p.max_iter = d.max_iter;
+    p.alpha_min = T(d.alpha_min);
+    p.mu0 = T(d.mu0);
+    p.tau_min = T(d.tau_min);
+    p.lam_min = T(d.lam_min);
+    p.t_min = T(d.t_min);
+    p.mask_equal_bounds = d.mask_equal_bounds;
+    p.warm_start = d.warm_start;
+    p.warm_start_min = T(d.warm_start_min);
+    return p;
+}
+
+void IpmPy(const Params& params, const IpmHandle& h, uintptr_t stream) {
+    Check(params);
+    Solve(
+        h, stream,
+        [&](auto& p) {
+            using T = std::remove_pointer_t<decltype(p.A)>;
+            Ipm<T>(Cast<T>(params), p);
+        },
+        [&](auto& p, auto s) {
+#ifdef BOCQP_HAVE_CUDA
+            using T = std::remove_pointer_t<decltype(p.A)>;
+            Ipm<T>(Cast<T>(params), p, s);
+#else
+            (void)p, (void)s;
+#endif
+        });
+}
+
+}  // namespace
+
+void BindIpm(nb::module_& m) {
+    nb::enum_<IpmStatus>(m, "IpmStatus", nb::is_arithmetic(),
+                         "Per-item status of Ipm (bocqp::IpmStatus).")
+        .value("RUNNING", IpmStatus::kRunning)
+        .value("SOLVED", IpmStatus::kSolved)
+        .value("MAX_ITER", IpmStatus::kMaxIter)
+        .value("FAILED", IpmStatus::kFailed)
+        .value("MIN_STEP", IpmStatus::kMinStep);
+    nb::enum_<IpmWarmStart>(
+        m, "IpmWarmStart", nb::is_arithmetic(),
+        "What Ipm reads from the solution on entry (bocqp::IpmWarmStart).")
+        .value("COLD", IpmWarmStart::kCold)
+        .value("PRIMAL", IpmWarmStart::kPrimal)
+        .value("PRIMAL_DUAL", IpmWarmStart::kPrimalDual);
+
+    nb::class_<Params>(m, "IpmParameters",
+                       "bocqp::IpmParameters, with the C++ defaults. Stored in "
+                       "float64 and converted for float32 problems.")
+        .def(nb::init<>())
+        .def_rw("riccati_gamma", &Params::riccati_gamma)
+        .def_rw("riccati_eps", &Params::riccati_eps)
+        .def_rw("tol_stat", &Params::tol_stat)
+        .def_rw("tol_eq", &Params::tol_eq)
+        .def_rw("tol_ineq", &Params::tol_ineq)
+        .def_rw("tol_comp", &Params::tol_comp)
+        .def_rw("rel_tol", &Params::rel_tol)
+        .def_rw("max_iter", &Params::max_iter)
+        .def_rw("alpha_min", &Params::alpha_min)
+        .def_rw("mu0", &Params::mu0)
+        .def_rw("tau_min", &Params::tau_min)
+        .def_rw("lam_min", &Params::lam_min)
+        .def_rw("t_min", &Params::t_min)
+        .def_rw("mask_equal_bounds", &Params::mask_equal_bounds)
+        .def_rw("warm_start", &Params::warm_start)
+        .def_rw("warm_start_min", &Params::warm_start_min);
+
+    nb::class_<IpmHandle> cls(
+        m, "IpmProblem",
+        "Batched IPM problem and state (bocqp::IpmProblemBatched), built by "
+        "MakeIpmProblem. Every array is a torch tensor attribute viewing the "
+        "C++ memory; fill it in place. Arrays with no elements (the equality "
+        "fields when n_h == 0, the rows when n_c == 0) are None.");
+    DefCommon(cls);
+    DefArrays(cls, [](auto& s, auto&& f) { IpmFields(s, f); });
+    cls.def_prop_ro("n_c", [](const IpmHandle& h) {
+        return h.Visit([](auto& p) { return p.n_c; });
+    });
+
+    m.def("make_ipm_problem", &MakeIpmProblemPy, nb::arg("n_batch"),
+          nb::arg("horizon"), nb::arg("n_x"), nb::arg("n_u"), nb::arg("n_c"),
+          nb::arg("n_h"), nb::arg("float32"), nb::arg("cuda"),
+          nb::arg("device"), "MakeIpmCpu / MakeIpmCuda.");
+    m.def("ipm_batch", &IpmPy, nb::arg("params"), nb::arg("prob"),
+          nb::arg("stream"), "Ipm.");
+}
+
+}  // namespace bindings
+}  // namespace bocqp

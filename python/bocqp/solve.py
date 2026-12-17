@@ -1,11 +1,11 @@
 """The bocqp API, as in the C++ examples: build once, then solve in a loop.
 
-MakeRiccati / MakeAdmmProblem allocate every array of the problem, its
-solution and the solver state once, on the CPU or a CUDA device, in float32
+MakeRiccati / MakeAdmmProblem / MakeIpmProblem allocate every array of the
+problem, its solution and the solver state once, on the CPU or a CUDA device, in float32
 or float64. Each array is an attribute of the returned object: a torch tensor
 viewing the C++ memory, filled in place (``prob.A[...] = A``,
-``prob.b[:, 0] = x``). RiccatiBackwardBatched, RiccatiForwardBatched and
-AdmmBatched run on those arrays and allocate nothing, so they can be called in
+``prob.b[:, 0] = x``). RiccatiBackwardBatched, RiccatiForwardBatched,
+AdmmBatched and IpmBatched run on those arrays and allocate nothing, so they can be called in
 an MPC loop. The memory is freed when the object and all of its tensors are
 gone.
 """
@@ -88,6 +88,28 @@ def MakeAdmmProblem(  # noqa: N802
     )
 
 
+def MakeIpmProblem(  # noqa: N802
+    n_batch: int,
+    horizon: int,
+    n_x: int,
+    n_u: int,
+    n_c: int,
+    n_h: int = 0,
+    *,
+    dtype: torch.dtype = torch.float64,
+    device: torch.device | str = "cpu",
+) -> _bocqp.IpmProblem:
+    """Allocates a zero-initialized batched IPM problem (MakeIpmCpu / Cuda).
+
+    The problem fields are those of MakeAdmmProblem. The solution fields are
+    only read on entry if params.warm_start says so.
+    """
+    f32, cuda, index = _target(dtype, device)
+    return _bocqp.make_ipm_problem(
+        n_batch, horizon, n_x, n_u, n_c, n_h, f32, cuda, index
+    )
+
+
 def RiccatiBackwardBatched(  # noqa: N802
     r: _bocqp.Riccati, stream: int | None = None
 ) -> None:
@@ -119,3 +141,15 @@ def AdmmBatched(  # noqa: N802
     Same stream rules as RiccatiBackwardBatched.
     """
     _bocqp.admm_batch(params, prob, _stream(prob, stream))
+
+
+def IpmBatched(  # noqa: N802
+    params: _bocqp.IpmParameters,
+    prob: _bocqp.IpmProblem,
+    stream: int | None = None,
+) -> None:
+    """Batched interior point method on `prob` in place (Ipm).
+
+    Same stream rules as RiccatiBackwardBatched.
+    """
+    _bocqp.ipm_batch(params, prob, _stream(prob, stream))
