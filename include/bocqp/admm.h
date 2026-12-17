@@ -353,13 +353,6 @@ struct Residuals {
     T r_prim, r_dual, norm_p, norm_d;
 };
 
-// Stationarity of the original QP at an ADMM iterate.
-template <class T>
-struct Stationarity {
-    T res;   // || H x + q + A^T y ||_inf
-    T norm;  // max(||H x||, ||q||, ||A^T y||)_inf (OSQP-style normalizer)
-};
-
 // Generate a Riccati object with the augmented ADMM buffers
 template <class T, bool is_batched>
 BOCQP_HD Riccati<T, is_batched> MakeRiccati(
