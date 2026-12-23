@@ -242,7 +242,7 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
         AugmentLinear(params, prob_i);
 
         // 3: inner LQR
-        if (rho_changed || params.lqr_mode == LqrMode::kFull)
+        if (rho_changed)
             RiccatiBackwardItem<T>(riccati_i);
         else
             RiccatiBackwardLinearItem<T>(riccati_i);

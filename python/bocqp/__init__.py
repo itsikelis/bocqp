@@ -11,7 +11,6 @@ from ._bocqp import IpmParameters
 from ._bocqp import IpmProblem
 from ._bocqp import IpmStatus
 from ._bocqp import IpmWarmStart
-from ._bocqp import LqrMode
 from ._bocqp import RhoStrategy
 from ._bocqp import Riccati
 from .solve import AdmmBatched
@@ -34,7 +33,6 @@ __all__ = [
     "IpmProblem",
     "IpmStatus",
     "IpmWarmStart",
-    "LqrMode",
     "MakeAdmmProblem",
     "MakeIpmProblem",
     "MakeRiccati",

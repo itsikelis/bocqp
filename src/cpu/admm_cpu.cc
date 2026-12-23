@@ -227,7 +227,7 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
                 // Linear terms (qc, rc) from tmp, x_prev, u_prev
                 AugmentLinear(params, prob_i);
 
-                if (rho_changed || params.lqr_mode == LqrMode::kFull)
+                if (rho_changed)
                     RiccatiBackwardItem<T>(riccati_i);
                 else
                     RiccatiBackwardLinearItem<T>(riccati_i);

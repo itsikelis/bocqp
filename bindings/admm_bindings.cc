@@ -122,10 +122,7 @@ nb::object MakeAdmmProblemPy(size_t n_batch, size_t horizon, size_t n_x,
 }
 
 void Check(const Params& p) {
-    const int mode = static_cast<int>(p.lqr_mode),
-              strategy = static_cast<int>(p.rho_strategy);
-    if (mode < 0 || mode > 1)
-        throw std::invalid_argument("lqr_mode must be an LqrMode");
+    const int strategy = static_cast<int>(p.rho_strategy);
     if (strategy < 0 || strategy > 2)
         throw std::invalid_argument("rho_strategy must be a RhoStrategy");
     if (p.max_iter < 0 || p.check_convergence_every < 1 ||
@@ -150,7 +147,6 @@ AdmmParameters<T> Cast(const Params& d) {
     AdmmParameters<T> p{};
     p.riccati_gamma = T(d.riccati_gamma);
     p.riccati_eps = T(d.riccati_eps);
-    p.lqr_mode = d.lqr_mode;
     p.abs_tol = T(d.abs_tol);
     p.rel_tol = T(d.rel_tol);
     p.max_iter = d.max_iter;
@@ -198,10 +194,6 @@ void BindAdmm(nb::module_& m) {
         .value("SOLVED", AdmmStatus::kSolved)
         .value("MAX_ITER", AdmmStatus::kMaxIter)
         .value("FAILED", AdmmStatus::kFailed);
-    nb::enum_<LqrMode>(m, "LqrMode", nb::is_arithmetic(),
-                       "How the inner LQR is solved (bocqp::LqrMode).")
-        .value("FULL", LqrMode::kFull)
-        .value("CACHED", LqrMode::kCached);
     nb::enum_<RhoStrategy>(m, "RhoStrategy", nb::is_arithmetic(),
                            "Penalty adaptation (bocqp::RhoStrategy).")
         .value("FIXED", RhoStrategy::kFixed)
@@ -215,7 +207,6 @@ void BindAdmm(nb::module_& m) {
         .def(nb::init<>())
         .def_rw("riccati_gamma", &Params::riccati_gamma)
         .def_rw("riccati_eps", &Params::riccati_eps)
-        .def_rw("lqr_mode", &Params::lqr_mode)
         .def_rw("abs_tol", &Params::abs_tol)
         .def_rw("rel_tol", &Params::rel_tol)
         .def_rw("max_iter", &Params::max_iter)

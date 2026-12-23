@@ -7,12 +7,12 @@
 
 namespace bocqp {
 
-// Batched primal-dual interior point method for the inequality-constrained LQR
+// Batched primal-dual interior point method for the inequality-constrained LQR.
 // (the QP of AdmmProblem), after HPIPM (Frison and Diehl, 2020): Mehrotra's
 // predictor-corrector from an infeasible start. Each Newton step is the
 // solution of an LQR with the augmented matrices (Q_c, R_c, S_c), computed with
 // the Riccati recursion; with n_h > 0 it is the equality-constrained recursion
-// for C, D, d (same requirements as Riccati).
+// for C, D, d.
 
 // The first four values are those of AdmmStatus.
 enum class IpmStatus : int32_t {

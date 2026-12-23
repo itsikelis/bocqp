@@ -7,7 +7,7 @@
 
 namespace bocqp {
 
-// Batched ADMM for the inequality-constrained LQR (solver_math.tex, Sec. 2).
+// Batched ADMM for the inequality-constrained LQR.
 // Each iteration solves the LQR with the augmented matrices (Q_c, q_c, R_c,
 // r_c, S_c) using the Riccati recursion; with n_h > 0 it is the
 // equality-constrained recursion for C, D, d (same requirements as Riccati,
@@ -22,12 +22,6 @@ enum class AdmmStatus : int32_t {
 
 enum class RhoStrategy : int { kFixed = 0, kResidualBalancing = 1, kOsqp = 2 };
 
-// How the inner LQR is solved at each iteration. Full: complete Riccati
-// recursion. Cached: factorize only when the augmented quadratic cost changes
-// (for ADMM, when rho changes), otherwise only recompute the linear terms
-// (p, ku) with the stored stage factors.
-enum class LqrMode : int { kFull = 0, kCached = 1 };
-
 template <class T>
 struct AdmmParameters {
     // Riccati Solver Parameters //
@@ -36,7 +30,6 @@ struct AdmmParameters {
     // dual regularization of the extended KKT system (in the equality
     // constrained version)
     T riccati_eps = T(0);
-    LqrMode lqr_mode = LqrMode::kCached;
 
     // Tolerances
     T abs_tol = T(1e-4);     // Absoulute stopping tolerance
@@ -147,7 +140,7 @@ struct AdmmProblem {
     T* Sc;  // [n_batch, horizon, n_u, n_x]
 
     // Inner LQR outputs and state (see Riccati). P, Ku and fac are kept between
-    // iterations for LqrMode::kCached.
+    // iterations: the factorization is only recomputed when rho changes.
     T* Ku;             // [n_batch, horizon, n_u, n_x]
     T* ku;             // [n_batch, horizon, n_u]
     T* P;              // [n_batch, horizon+1, n_x, n_x]
