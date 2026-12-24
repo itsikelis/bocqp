@@ -31,12 +31,16 @@ struct ProblemDims {
     size_t n_u;
     size_t n_h;
     size_t n_c;
+    size_t n_h_K = 0;      // terminal equalities C_K x + d_K = 0
+    size_t n_h_state = 0;  // state-only rows (D = 0), the last ones of the n_h
 
     std::string ToString() const {
         return "n_batch=" + std::to_string(n_batch) +
                " horizon=" + std::to_string(horizon) +
                " n_x=" + std::to_string(n_x) + " n_u=" + std::to_string(n_u) +
-               " n_h=" + std::to_string(n_h) + " n_c=" + std::to_string(n_c);
+               " n_h=" + std::to_string(n_h) + " n_c=" + std::to_string(n_c) +
+               " n_h_K=" + std::to_string(n_h_K) +
+               " n_h_state=" + std::to_string(n_h_state);
     }
 };
 
@@ -108,7 +112,8 @@ inline void MatVec(const double* a, size_t rows, size_t cols, const double* x,
 
 // Problem arrays of a random batch, in double, with the AdmmProblem layouts.
 struct RandomData {
-    std::vector<double> A, B, b, Q, q, R, r, S, C, D, d, M, N, n, lb, ub;
+    std::vector<double> A, B, b, Q, q, R, r, S, C, D, d, C_K, d_K, M, N, n, lb,
+        ub;
 };
 
 inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
@@ -184,11 +189,28 @@ inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
     for (size_t row = 0; row < nb * H * nh; ++row) {
         for (size_t c = 0; c < nx; ++c) p.C[row * nx + c] *= weak;
         for (size_t c = 0; c < nu; ++c) p.D[row * nu + c] *= 0.2;
-        p.D[row * nu + row % nh] += 1.0;
+        if (row % nh < nh - dims.n_h_state) p.D[row * nu + row % nh] += 1.0;
     }
     rng.Fill(&p.M);
     rng.Fill(&p.N);
     rng.Fill(&p.n, 0.1);
+
+    // State-only row j acts mostly on state j, on which control n_u - 1 - j of
+    // the previous stage acts strongly, so that the row can be met with
+    // moderate controls. The terminal rows are random.
+    for (size_t ik = 0; ik < nb * H; ++ik)
+        for (size_t j = 0; j < std::min(dims.n_h_state, nu); ++j)
+            p.B[(ik * nx + j) * nu + nu - 1 - j] += 3.0;
+    for (size_t row = 0; row < nb * H * nh; ++row) {
+        const size_t n_mixed = nh - dims.n_h_state;
+        if (row % nh < n_mixed) continue;
+        for (size_t c = 0; c < nu; ++c) p.D[row * nu + c] = 0.0;
+        for (size_t c = 0; c < nx; ++c) p.C[row * nx + c] *= 2.0;
+        p.C[row * nx + row % nh - n_mixed] += 1.0;
+    }
+    p.C_K.resize(nb * dims.n_h_K * nx);
+    p.d_K.assign(nb * dims.n_h_K, 0.0);
+    rng.Fill(&p.C_K);
 
     // Anchor: random controls rolled out from x_0 = 0 (the solver fixes x_0).
     // d makes the anchor satisfy the stage equalities, and the bounds are a
@@ -210,6 +232,12 @@ inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
                 MatVec(&p.D[ik * nh * nu], nh, nu, &u[k * nu], dk, true);
                 for (size_t j = 0; j < nh; ++j) dk[j] = -dk[j];
             }
+        }
+        if (dims.n_h_K > 0) {
+            double* dK = &p.d_K[i * dims.n_h_K];
+            MatVec(&p.C_K[i * dims.n_h_K * nx], dims.n_h_K, nx, &x[H * nx], dK,
+                   false);
+            for (size_t j = 0; j < dims.n_h_K; ++j) dK[j] = -dK[j];
         }
         for (size_t k = 0; k <= H && nc > 0; ++k) {
             const size_t ik = i * (H + 1) + k;

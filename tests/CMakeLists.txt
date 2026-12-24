@@ -27,7 +27,7 @@ if(NOT TARGET osqp::osqpstatic)
   add_library(osqp::osqpstatic ALIAS osqpstatic)
 endif()
 
-add_executable(bocqp_tests main.cc test_admm_cpu.cc test_ipm_cpu.cc)
+add_executable(bocqp_tests main.cc test_riccati_cpu.cc test_admm_cpu.cc test_ipm_cpu.cc)
 target_link_libraries(
   bocqp_tests
   PRIVATE bocqp_cpu doctest::doctest osqp::osqpstatic

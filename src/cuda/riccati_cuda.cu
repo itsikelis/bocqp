@@ -69,8 +69,9 @@ void RiccatiBackwardLinearBatch(const RiccatiBatch<T>& r, cudaStream_t stream) {
 
 template <class T>
 RiccatiBatch<T> MakeRiccatiCuda(size_t n_batch, size_t horizon, size_t n_x,
-                                size_t n_u, size_t n_h) {
-    if (n_h > n_u) throw std::invalid_argument("need n_h <= n_u");
+                                size_t n_u, size_t n_h, size_t n_h_K) {
+    if (n_h > n_x + n_u) throw std::invalid_argument("need n_h <= n_x + n_u");
+    if (n_h_K > n_x) throw std::invalid_argument("need n_h_K <= n_x");
     // Value-initialized: every array starts as nullptr, so FreeRiccatiCuda
     // can clean up after a failed allocation.
     RiccatiBatch<T> r{};
@@ -79,6 +80,7 @@ RiccatiBatch<T> MakeRiccatiCuda(size_t n_batch, size_t horizon, size_t n_x,
     r.n_x = n_x;
     r.n_u = n_u;
     r.n_h = n_h;
+    r.n_h_K = n_h_K;
     try {
         ForEachRiccatiArray(r, [](auto& ptr, size_t n) {
             using Ptr = std::remove_reference_t<decltype(ptr)>;
@@ -104,15 +106,15 @@ void FreeRiccatiCuda(RiccatiBatch<T>& r) {
     });
 }
 
-#define BOCQP_INST(T)                                                   \
-    template void RiccatiBackwardBatch<T>(const RiccatiBatch<T>&,       \
-                                          cudaStream_t);                \
-    template void RiccatiForwardBatch<T>(const RiccatiBatch<T>&,        \
-                                         cudaStream_t);                 \
-    template void RiccatiBackwardLinearBatch<T>(const RiccatiBatch<T>&, \
-                                                cudaStream_t);          \
-    template RiccatiBatch<T> MakeRiccatiCuda<T>(size_t, size_t, size_t, \
-                                                size_t, size_t);        \
+#define BOCQP_INST(T)                                                    \
+    template void RiccatiBackwardBatch<T>(const RiccatiBatch<T>&,        \
+                                          cudaStream_t);                 \
+    template void RiccatiForwardBatch<T>(const RiccatiBatch<T>&,         \
+                                         cudaStream_t);                  \
+    template void RiccatiBackwardLinearBatch<T>(const RiccatiBatch<T>&,  \
+                                                cudaStream_t);           \
+    template RiccatiBatch<T> MakeRiccatiCuda<T>(size_t, size_t, size_t,  \
+                                                size_t, size_t, size_t); \
     template void FreeRiccatiCuda<T>(RiccatiBatch<T>&);
 BOCQP_INST(float)
 BOCQP_INST(double)
