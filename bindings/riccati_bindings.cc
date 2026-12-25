@@ -1,6 +1,6 @@
-// make_riccati(n_batch, horizon, n_x, n_u, n_h, float32, cuda, device):
+// make_riccati(n_batch, horizon, n_x, n_u, n_h, n_h_K, float32, cuda, device):
 // a Riccati handle from MakeRiccatiCpu / MakeRiccatiCuda.
-// riccati_backward_batch, riccati_forward_batch(r, stream): the recursion on
+// riccati_factorize_batch, riccati_solve_batch(r, stream): the recursion on
 // the handle's arrays, which nothing reallocates.
 // Python.h has to precede the standard headers.
 // clang-format off
@@ -23,7 +23,7 @@ using RiccatiHandle = Handle<RiccatiBatch>;
 template <class T, class F>
 void RiccatiFields(RiccatiBatch<T>& r, F&& f) {
     const size_t N = r.n_batch, H = r.horizon, nx = r.n_x, nu = r.n_u,
-                 nh = r.n_h, ne = r.n_u + r.n_h;
+                 nh = r.n_h, nhK = r.n_h_K;
     // Problem
     f("A", r.A, {N, H, nx, nx});
     f("B", r.B, {N, H, nx, nu});
@@ -36,70 +36,69 @@ void RiccatiFields(RiccatiBatch<T>& r, F&& f) {
     f("C", r.C, {N, H, nh, nx});
     f("D", r.D, {N, H, nh, nu});
     f("d", r.d, {N, H, nh});
+    f("C_K", r.C_K, {N, nhK, nx});
+    f("d_K", r.d_K, {N, nhK});
     // Solution
     f("x", r.x, {N, H + 1, nx});
     f("u", r.u, {N, H, nu});
-    f("Ku", r.Ku, {N, H, nu, nx});
-    f("ku", r.ku, {N, H, nu});
-    f("P", r.P, {N, H + 1, nx, nx});
-    f("p", r.p, {N, H + 1, nx});
     f("mu", r.mu, {N, H + 1, nx});
-    f("Knu", r.Knu, {N, H, nh, nx});
-    f("knu", r.knu, {N, H, nh});
     f("nu", r.nu, {N, H, nh});
-    // State
-    f("PA", r.PA, {N, nx, nx});
-    f("PB", r.PB, {N, nx, nu});
-    f("lin", r.lin, {N, nx});
-    f("W", r.W, {N, ne, nx + 1});
-    f("Ws", r.Ws, {N, ne, nx + 1});
-    f("fac", r.fac, {N, H, ne, ne});
-    f("piv", r.piv, {N, H, ne});
+    f("nu_K", r.nu_K, {N, nhK});
+    f("status", r.status, {N});
+    // Factors
+    RiccatiFactorsFields(r.factors, N, H, nx, nu, nh, nh > 0 || nhK > 0, f);
 }
 
 template <class T>
 nb::object Make(size_t n_batch, size_t horizon, size_t n_x, size_t n_u,
-                size_t n_h, bool cuda, int device) {
+                size_t n_h, size_t n_h_K, bool cuda, int device) {
     auto fields = [](RiccatiBatch<T>& r, auto&& f) { RiccatiFields(r, f); };
     if (cuda) {
 #ifdef BOCQP_HAVE_CUDA
         return MakeHandle<RiccatiBatch, T>(
-            [&] { return MakeRiccatiCuda<T>(n_batch, horizon, n_x, n_u, n_h); },
+            [&] {
+                return MakeRiccatiCuda<T>(n_batch, horizon, n_x, n_u, n_h,
+                                          n_h_K);
+            },
             &FreeRiccatiCuda<T>, true, device, fields);
 #else
         ThrowNoCuda();
 #endif
     }
     return MakeHandle<RiccatiBatch, T>(
-        [&] { return MakeRiccatiCpu<T>(n_batch, horizon, n_x, n_u, n_h); },
+        [&] {
+            return MakeRiccatiCpu<T>(n_batch, horizon, n_x, n_u, n_h, n_h_K);
+        },
         &FreeRiccatiCpu<T>, false, 0, fields);
 }
 
 nb::object MakeRiccatiPy(size_t n_batch, size_t horizon, size_t n_x, size_t n_u,
-                         size_t n_h, bool float32, bool cuda, int device) {
-    return float32
-               ? Make<float>(n_batch, horizon, n_x, n_u, n_h, cuda, device)
-               : Make<double>(n_batch, horizon, n_x, n_u, n_h, cuda, device);
+                         size_t n_h, size_t n_h_K, bool float32, bool cuda,
+                         int device) {
+    return float32 ? Make<float>(n_batch, horizon, n_x, n_u, n_h, n_h_K, cuda,
+                                 device)
+                   : Make<double>(n_batch, horizon, n_x, n_u, n_h, n_h_K, cuda,
+                                  device);
 }
 
-void BackwardPy(const RiccatiHandle& h, uintptr_t stream) {
+void FactorizePy(const RiccatiHandle& h, uintptr_t stream) {
     Solve(
-        h, stream, [](auto& r) { RiccatiBackwardBatch(r); },
+        h, stream, [](auto& r) { RiccatiFactorizeBatch(r); },
         [](auto& r, auto s) {
 #ifdef BOCQP_HAVE_CUDA
-            RiccatiBackwardBatch(r, s);
+            RiccatiFactorizeBatch(r, s);
 #else
             (void)r, (void)s;
 #endif
         });
 }
 
-void ForwardPy(const RiccatiHandle& h, uintptr_t stream) {
+void SolvePy(const RiccatiHandle& h, uintptr_t stream) {
     Solve(
-        h, stream, [](auto& r) { RiccatiForwardBatch(r); },
+        h, stream, [](auto& r) { RiccatiSolveBatch(r); },
         [](auto& r, auto s) {
 #ifdef BOCQP_HAVE_CUDA
-            RiccatiForwardBatch(r, s);
+            RiccatiSolveBatch(r, s);
 #else
             (void)r, (void)s;
 #endif
@@ -113,7 +112,7 @@ void BindRiccati(nb::module_& m) {
         m, "Riccati",
         "Batched LQR (bocqp::RiccatiBatch), built by MakeRiccati. Every array "
         "is a torch tensor attribute viewing the C++ memory; fill it in place. "
-        "Equality fields are None when n_h == 0.");
+        "The stage (terminal) equality fields are None when n_h (n_h_K) is 0.");
     DefCommon(cls);
     DefArrays(cls, [](auto& s, auto&& f) { RiccatiFields(s, f); });
     cls.def_prop_rw(
@@ -127,24 +126,30 @@ void BindRiccati(nb::module_& m) {
            },
            "Tikhonov regularization on R'.")
         .def_prop_rw(
-            "eps",
+            "rank_tol",
             [](const RiccatiHandle& h) {
                 return h.Visit(
-                    [](auto& r) { return static_cast<double>(r.eps); });
+                    [](auto& r) { return static_cast<double>(r.rank_tol); });
             },
             [](RiccatiHandle& h, double v) {
-                h.Visit([v](auto& r) { r.eps = decltype(r.eps)(v); });
+                h.Visit([v](auto& r) { r.rank_tol = decltype(r.rank_tol)(v); });
             },
-            "Dual regularization of the extended KKT system (n_h > 0).");
+            "Rank tolerance of the equality constraints.");
+
+    nb::enum_<RiccatiStatus>(m, "RiccatiStatus", nb::is_arithmetic())
+        .value("SUCCESS", RiccatiStatus::kSuccess)
+        .value("NOT_POSITIVE_DEFINITE", RiccatiStatus::kNotPositiveDefinite)
+        .value("DEPENDENT_CONSTRAINTS", RiccatiStatus::kDependentConstraints)
+        .value("INFEASIBLE", RiccatiStatus::kInfeasible);
 
     m.def("make_riccati", &MakeRiccatiPy, nb::arg("n_batch"),
           nb::arg("horizon"), nb::arg("n_x"), nb::arg("n_u"), nb::arg("n_h"),
-          nb::arg("float32"), nb::arg("cuda"), nb::arg("device"),
-          "MakeRiccatiCpu / MakeRiccatiCuda.");
-    m.def("riccati_backward_batch", &BackwardPy, nb::arg("r"),
-          nb::arg("stream"), "RiccatiBackwardBatch.");
-    m.def("riccati_forward_batch", &ForwardPy, nb::arg("r"), nb::arg("stream"),
-          "RiccatiForwardBatch.");
+          nb::arg("n_h_K"), nb::arg("float32"), nb::arg("cuda"),
+          nb::arg("device"), "MakeRiccatiCpu / MakeRiccatiCuda.");
+    m.def("riccati_factorize_batch", &FactorizePy, nb::arg("r"),
+          nb::arg("stream"), "RiccatiFactorizeBatch.");
+    m.def("riccati_solve_batch", &SolvePy, nb::arg("r"), nb::arg("stream"),
+          "RiccatiSolveBatch.");
 }
 
 }  // namespace bindings

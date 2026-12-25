@@ -12,140 +12,6 @@ namespace bocqp {
 namespace cuda {
 namespace la {
 
-// C (m x n) = [C +] op(A) (m x k) * op(B) (k x n); C must not alias A or B.
-template <bool trans_a, bool trans_b, class T>
-__device__ void Gemm(int m, int n, int k, const T* A, int lda, const T* B,
-                     int ldb, T* C, int ldc, bool accumulate) {
-    for (int idx = threadIdx.x; idx < m * n; idx += blockDim.x) {
-        const int i = idx / n, j = idx % n;
-        T s = T(0);
-        for (int l = 0; l < k; ++l) {
-            const T a = trans_a ? A[l * lda + i] : A[i * lda + l];
-            const T b = trans_b ? B[j * ldb + l] : B[l * ldb + j];
-            s += a * b;
-        }
-        T& c = C[i * ldc + j];
-        c = accumulate ? c + s : s;
-    }
-    __syncthreads();
-}
-
-// In-place lower Cholesky A = L L^T (only the lower triangle is
-// referenced/updated). Returns false if A is not numerically positive definite
-// or not finite (the factor is then unusable); block-uniform.
-template <class T>
-__device__ bool CholFactor(T* A, int n, int ld) {
-    bool ok = true;
-    for (int j = 0; j < n; ++j) {
-        if (threadIdx.x == 0) A[j * ld + j] = sqrt(A[j * ld + j]);
-        __syncthreads();
-        const T d = A[j * ld + j];  // NaN if the pivot was negative
-        ok = ok && d > T(0) && isfinite(d);
-        for (int i = j + 1 + threadIdx.x; i < n; i += blockDim.x)
-            A[i * ld + j] /= d;
-        __syncthreads();
-        const int rem = n - j - 1;
-        for (int idx = threadIdx.x; idx < rem * rem; idx += blockDim.x) {
-            const int a = j + 1 + idx / rem, c = j + 1 + idx % rem;
-            if (c <= a) A[a * ld + c] -= A[a * ld + j] * A[c * ld + j];
-        }
-        __syncthreads();
-    }
-    return ok;
-}
-
-// X (n x nrhs) <- (L L^T)^{-1} X using the factor from CholFactor.
-template <class T>
-__device__ void CholSolve(const T* L, int n, int ldl, T* X, int nrhs, int ldx) {
-    for (int col = threadIdx.x; col < nrhs; col += blockDim.x) {
-        for (int i = 0; i < n; ++i) {
-            T s = X[i * ldx + col];
-            for (int j = 0; j < i; ++j) s -= L[i * ldl + j] * X[j * ldx + col];
-            X[i * ldx + col] = s / L[i * ldl + i];
-        }
-        for (int i = n - 1; i >= 0; --i) {
-            T s = X[i * ldx + col];
-            for (int j = i + 1; j < n; ++j)
-                s -= L[j * ldl + i] * X[j * ldx + col];
-            X[i * ldx + col] = s / L[i * ldl + i];
-        }
-    }
-    __syncthreads();
-}
-
-// In-place LU with partial pivoting, P A = L U (unit-lower L below the
-// diagonal, U on and above). piv[j] is the row swapped with row j at step j; it
-// may live in global memory. Returns false on a zero or non-finite pivot;
-// block-uniform.
-template <class T>
-__device__ bool LuFactor(T* A, int n, int lda, int* piv) {
-    bool ok = true;
-    for (int j = 0; j < n; ++j) {
-        if (threadIdx.x == 0) {
-            int p = j;
-            T best = fabs(A[j * lda + j]);
-            for (int i = j + 1; i < n; ++i) {
-                const T v = fabs(A[i * lda + j]);
-                if (v > best) {
-                    best = v;
-                    p = i;
-                }
-            }
-            piv[j] = p;
-        }
-        __syncthreads();
-        const int p = piv[j];
-        if (p != j) {
-            for (int c = threadIdx.x; c < n; c += blockDim.x) {
-                const T t = A[j * lda + c];
-                A[j * lda + c] = A[p * lda + c];
-                A[p * lda + c] = t;
-            }
-        }
-        __syncthreads();
-        const T d = A[j * lda + j];
-        ok = ok && d != T(0) && isfinite(d);
-        for (int i = j + 1 + threadIdx.x; i < n; i += blockDim.x)
-            A[i * lda + j] /= d;
-        __syncthreads();
-        const int rem = n - j - 1;
-        for (int idx = threadIdx.x; idx < rem * rem; idx += blockDim.x) {
-            const int i = j + 1 + idx / rem, c = j + 1 + idx % rem;
-            A[i * lda + c] -= A[i * lda + j] * A[j * lda + c];
-        }
-        __syncthreads();
-    }
-    return ok;
-}
-
-// X (n x nrhs) <- A^{-1} X using the factor and pivots from LuFactor.
-template <class T>
-__device__ void LuSolve(const T* A, const int* piv, int n, int lda, T* X,
-                        int nrhs, int ldx) {
-    for (int col = threadIdx.x; col < nrhs; col += blockDim.x) {
-        for (int j = 0; j < n; ++j) {
-            const int p = piv[j];
-            if (p != j) {
-                const T t = X[j * ldx + col];
-                X[j * ldx + col] = X[p * ldx + col];
-                X[p * ldx + col] = t;
-            }
-        }
-        for (int i = 1; i < n; ++i) {
-            T s = X[i * ldx + col];
-            for (int j = 0; j < i; ++j) s -= A[i * lda + j] * X[j * ldx + col];
-            X[i * ldx + col] = s;
-        }
-        for (int i = n - 1; i >= 0; --i) {
-            T s = X[i * ldx + col];
-            for (int j = i + 1; j < n; ++j)
-                s -= A[i * lda + j] * X[j * ldx + col];
-            X[i * ldx + col] = s / A[i * lda + i];
-        }
-    }
-    __syncthreads();
-}
-
 // sum_i x[i inc_x] y[i inc_y], by the calling thread alone.
 template <class T>
 __device__ T Dot(int n, const T* x, int inc_x, const T* y, int inc_y) {
@@ -180,7 +46,7 @@ __device__ bool SemiCholFactor(T* A, int n, int ld, int n_strict, T* diag) {
     __syncthreads();
     for (int j = 0; j < n; ++j) {
         if (threadIdx.x == 0)
-            A[j * ld + j] = CholPivot(A[j * ld + j], diag[j], n, j >= n_strict);
+            A[j * ld + j] = CholPivot(A[j * ld + j], diag[j], j >= n_strict);
         __syncthreads();
         // A rejected entry of a previous column is NaN and has spread to the
         // pivot of its row.

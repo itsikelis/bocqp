@@ -4,7 +4,7 @@ MakeRiccati / MakeAdmmProblem / MakeIpmProblem allocate every array of the
 problem, its solution and the solver state once, on the CPU or a CUDA device, in float32
 or float64. Each array is an attribute of the returned object: a torch tensor
 viewing the C++ memory, filled in place (``prob.A[...] = A``,
-``prob.b[:, 0] = x``). RiccatiBackwardBatched, RiccatiForwardBatched,
+``prob.b[:, 0] = x``). RiccatiFactorizeBatched, RiccatiSolveBatched,
 AdmmBatched and IpmBatched run on those arrays and allocate nothing, so they can be called in
 an MPC loop. The memory is freed when the object and all of its tensors are
 gone.
@@ -51,18 +51,20 @@ def MakeRiccati(  # noqa: N802
     n_x: int,
     n_u: int,
     n_h: int = 0,
+    n_h_K: int = 0,  # noqa: N803
     *,
     dtype: torch.dtype = torch.float64,
     device: torch.device | str = "cpu",
 ) -> _bocqp.Riccati:
     """Allocates a zero-initialized batched LQR (MakeRiccatiCpu / Cuda).
 
-    n_h > 0 adds the stage equalities C x + D u + d = 0 (n_h <= n_u).
-    gamma and eps are attributes of the result.
+    n_h > 0 adds the stage equalities C x + D u + d = 0, where D may have zero
+    rows, and n_h_K > 0 the terminal equalities C_K x + d_K = 0.
+    gamma and rank_tol are attributes of the result.
     """
     f32, cuda, index = _target(dtype, device)
     return _bocqp.make_riccati(
-        n_batch, horizon, n_x, n_u, n_h, f32, cuda, index
+        n_batch, horizon, n_x, n_u, n_h, n_h_K, f32, cuda, index
     )
 
 
@@ -110,25 +112,28 @@ def MakeIpmProblem(  # noqa: N802
     )
 
 
-def RiccatiBackwardBatched(  # noqa: N802
+def RiccatiFactorizeBatched(  # noqa: N802
     r: _bocqp.Riccati, stream: int | None = None
 ) -> None:
-    """Backward pass (RiccatiBackwardBatch): writes Ku, ku, P, p (Knu, knu).
+    """Factorizes the matrices of the problem (RiccatiFactorizeBatch).
+
+    Writes r.status (RiccatiStatus). One factorization serves any number of
+    RiccatiSolveBatched calls with other vectors b, q, r, d, d_K.
 
     On CUDA it runs asynchronously on `stream` (a cudaStream_t), by default
     torch's current stream of the object's device.
     """
-    _bocqp.riccati_backward_batch(r, _stream(r, stream))
+    _bocqp.riccati_factorize_batch(r, _stream(r, stream))
 
 
-def RiccatiForwardBatched(  # noqa: N802
+def RiccatiSolveBatched(  # noqa: N802
     r: _bocqp.Riccati, stream: int | None = None
 ) -> None:
-    """Forward pass (RiccatiForwardBatch): writes x, u, mu (nu).
+    """Solves with the last factorization: writes x, u, mu (nu, nu_K), status.
 
-    Same stream rules as RiccatiBackwardBatched.
+    Same stream rules as RiccatiFactorizeBatched.
     """
-    _bocqp.riccati_forward_batch(r, _stream(r, stream))
+    _bocqp.riccati_solve_batch(r, _stream(r, stream))
 
 
 def AdmmBatched(  # noqa: N802
@@ -138,7 +143,7 @@ def AdmmBatched(  # noqa: N802
 ) -> None:
     """Batched ADMM on `prob` in place (Admm).
 
-    Same stream rules as RiccatiBackwardBatched.
+    Same stream rules as RiccatiFactorizeBatched.
     """
     _bocqp.admm_batch(params, prob, _stream(prob, stream))
 
@@ -150,6 +155,6 @@ def IpmBatched(  # noqa: N802
 ) -> None:
     """Batched interior point method on `prob` in place (Ipm).
 
-    Same stream rules as RiccatiBackwardBatched.
+    Same stream rules as RiccatiFactorizeBatched.
     """
     _bocqp.ipm_batch(params, prob, _stream(prob, stream))

@@ -297,8 +297,9 @@ IpmStatus Iterate(const IpmParameters<T>& params, const IpmProblemItem<T>& prob,
     SetComplementarity(prob, tau_min, false);
     BuildQuadratic(prob);
     BuildLinear(prob);
-    if (!RiccatiBackwardItem<T>(riccati)) return IpmStatus::kFailed;
-    RiccatiForwardItem<T>(riccati);
+    if (RiccatiFactorize<T>(riccati) != RiccatiStatus::kSuccess ||
+        RiccatiSolve<T>(riccati) != RiccatiStatus::kSuccess)
+        return IpmStatus::kFailed;
     T alpha = RecoverStep(prob);
 
     if (n_active > 0) {
@@ -310,8 +311,8 @@ IpmStatus Iterate(const IpmParameters<T>& params, const IpmProblemItem<T>& prob,
         auto solve = [&](bool second_order) {
             SetComplementarity(prob, target, second_order);
             BuildLinear(prob);
-            RiccatiBackwardLinearItem<T>(riccati);
-            RiccatiForwardItem<T>(riccati);
+            // Feasible, as in the predictor: the constraints have not changed.
+            RiccatiSolve<T>(riccati);
             return RecoverStep(prob);
         };
         alpha = solve(true);
@@ -382,7 +383,7 @@ void Ipm(const IpmParameters<T>& params, const IpmProblemBatched<T>& prob) {
 template <class T>
 IpmProblemBatched<T> MakeIpmCpu(size_t n_batch, size_t horizon, size_t n_x,
                                 size_t n_u, size_t n_c, size_t n_h) {
-    if (n_h > n_u) throw std::invalid_argument("need n_h <= n_u");
+    if (n_h > n_x + n_u) throw std::invalid_argument("need n_h <= n_x + n_u");
     // Value-initialized: every array starts as nullptr, so FreeIpmCpu can
     // clean up after a failed allocation.
     IpmProblemBatched<T> p{};

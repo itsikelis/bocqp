@@ -227,13 +227,15 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
                 // Linear terms (qc, rc) from tmp, x_prev, u_prev
                 AugmentLinear(params, prob_i);
 
-                if (rho_changed)
-                    RiccatiBackwardItem<T>(riccati_i);
-                else
-                    RiccatiBackwardLinearItem<T>(riccati_i);
-
+                RiccatiStatus lqr = RiccatiStatus::kSuccess;
+                if (rho_changed) lqr = RiccatiFactorize<T>(riccati_i);
                 rho_changed = false;
-                RiccatiForwardItem<T>(riccati_i);
+                if (lqr == RiccatiStatus::kSuccess)
+                    lqr = RiccatiSolve<T>(riccati_i);
+                if (lqr != RiccatiStatus::kSuccess) {
+                    status = AdmmStatus::kFailed;
+                    break;
+                }
 
                 // Scratch: tmp = M x + N u at the new iterate, consumed by
                 // the relaxation / z projection / ksi update
@@ -300,7 +302,7 @@ void Admm(const AdmmParameters<T>& params, const AdmmProblemBatched<T>& prob) {
 template <class T>
 AdmmProblemBatched<T> MakeAdmmCpu(size_t n_batch, size_t horizon, size_t n_x,
                                   size_t n_u, size_t n_c, size_t n_h) {
-    if (n_h > n_u) throw std::invalid_argument("need n_h <= n_u");
+    if (n_h > n_x + n_u) throw std::invalid_argument("need n_h <= n_x + n_u");
     // Value-initialized: every array starts as nullptr, so FreeAdmmCpu can
     // clean up after a failed allocation.
     AdmmProblemBatched<T> p{};

@@ -138,9 +138,6 @@ struct Riccati {
     // Parameters //
     // Tikhonov regularization on R'
     T gamma = T(0);
-    // dual regularization of the extended KKT system (in the equality
-    // constrained version)
-    T eps = T(0);
     // Rows of the constraint matrices below rank_tol x max(1, largest row) are
     // taken as linearly dependent. <= 0 means 1e-10 in double, 1e-5 in float.
     T rank_tol = T(0);
@@ -169,25 +166,12 @@ struct Riccati {
     // Solution //
     T* x;   // [n_batch, horizon+1, n_x]
     T* u;   // [n_batch, horizon, n_u]
-    T* Ku;  // [n_batch, horizon, n_u, n_x]
-    T* ku;  // [n_batch, horizon, n_u]
-    T* P;   // [n_batch, horizon+1, n_x,n_x]
-    T* p;   // [n_batch, horizon+1, n_x]
     T* mu;  // [n_batch, horizon+1, n_x]
-    // Only written when n_h > 0 (equality-constrained recursion); nullptr
-    // otherwise.
-    T* Knu = nullptr;           // [n_batch, horizon, n_h, n_x]
-    T* knu = nullptr;           // [n_batch, horizon, n_h]
+    // Only with the equalities; nullptr otherwise.
     T* nu = nullptr;            // [n_batch, horizon, n_h]
     T* nu_K = nullptr;          // [n_batch, n_h_K]
     int32_t* status = nullptr;  // [n_batch] RiccatiStatus
 
-    // State
-    T *PA, *PB, *lin;
-    T* W;      // [S_ext | r_ext] -> overwritten by [K_ext | k_ext]
-    T* Ws;     // copy of [S_ext | r_ext]
-    T* fac;    // [n_batch, horizon, n_ext, n_ext] factor of R_ext per stage
-    int* piv;  // [n_batch, horizon, n_ext] LU pivots, used when n_h > 0
     RiccatiFactors<T> factors;
 
     // Whether the equality-constrained recursion is needed.
@@ -196,7 +180,6 @@ struct Riccati {
     // View of batch item i.
     BOCQP_HD Riccati<T, false> Item(size_t i) const {
         const size_t H = horizon;
-        const size_t n_ext = n_u + n_h;
 
         Riccati<T, false> s{};
 
@@ -205,7 +188,6 @@ struct Riccati {
         s.n_x = n_x;
         s.n_u = n_u;
         s.gamma = gamma;
-        s.eps = eps;
         s.rank_tol = rank_tol;
 
         // Problem views
@@ -228,25 +210,11 @@ struct Riccati {
         // Solution views
         s.x = x + i * (H + 1) * n_x;
         s.u = u + i * H * n_u;
-        s.Ku = Ku + i * H * n_u * n_x;
-        s.ku = ku + i * H * n_u;
-        s.P = P + i * (H + 1) * n_x * n_x;
-        s.p = p + i * (H + 1) * n_x;
         s.mu = mu + i * (H + 1) * n_x;
-        s.Knu = Knu + i * H * n_h * n_x;
-        s.knu = knu + i * H * n_h;
         s.nu = OffsetPtr(nu, i * H * n_h);
         s.nu_K = OffsetPtr(nu_K, i * n_h_K);
         s.status = OffsetPtr(status, i);
 
-        // State views
-        s.PA = PA + i * n_x * n_x;
-        s.PB = PB + i * n_x * n_u;
-        s.lin = lin + i * n_x;
-        s.W = W + i * n_ext * (n_x + 1);
-        s.Ws = Ws + i * n_ext * (n_x + 1);
-        s.fac = fac + i * H * n_ext * n_ext;
-        s.piv = piv + i * H * n_ext;
         s.factors = factors.Item(i, H, n_x, n_u, n_h);
 
         return s;
@@ -264,7 +232,7 @@ using RiccatiItem = Riccati<T, false>;
 template <class T, class F>
 void ForEachRiccatiArray(RiccatiBatch<T>& r, F&& f) {
     const size_t N = r.n_batch, H = r.horizon, nx = r.n_x, nu = r.n_u,
-                 nh = r.n_h, ne = r.n_u + r.n_h;
+                 nh = r.n_h;
     // Problem
     f(r.A, N * H * nx * nx);
     f(r.B, N * H * nx * nu);
@@ -282,36 +250,12 @@ void ForEachRiccatiArray(RiccatiBatch<T>& r, F&& f) {
     // Solution
     f(r.x, N * (H + 1) * nx);
     f(r.u, N * H * nu);
-    f(r.Ku, N * H * nu * nx);
-    f(r.ku, N * H * nu);
-    f(r.P, N * (H + 1) * nx * nx);
-    f(r.p, N * (H + 1) * nx);
     f(r.mu, N * (H + 1) * nx);
-    f(r.Knu, N * H * nh * nx);
-    f(r.knu, N * H * nh);
     f(r.nu, N * H * nh);
     f(r.nu_K, N * r.n_h_K);
     f(r.status, N);
-    // State
-    f(r.PA, N * nx * nx);
-    f(r.PB, N * nx * nu);
-    f(r.lin, N * nx);
-    f(r.W, N * ne * (nx + 1));
-    f(r.Ws, N * ne * (nx + 1));
-    f(r.fac, N * H * ne * ne);
-    f(r.piv, N * H * ne);
     ForEachFactorsArray(r.factors, N, H, nx, nu, nh, nh > 0 || r.n_h_K > 0, f);
 }
-
-template <class T>
-void RiccatiBackwardBatch(const RiccatiBatch<T>& r);
-template <class T>
-void RiccatiForwardBatch(const RiccatiBatch<T>& r);
-// Recomputes only the linear terms (p, ku, knu) after q, r, b or d changed,
-// reusing P, Ku, Knu and the stage factors of a previous RiccatiBackwardBatch
-// on the same Q, R, S, A, B, C, D, gamma, eps.
-template <class T>
-void RiccatiBackwardLinearBatch(const RiccatiBatch<T>& r);
 
 // Factorizes the matrices of the problem (A, B, Q, R, S, C, D, C_K, gamma);
 // reads no vectors. Uses the equality-constrained recursion if C or C_K is
@@ -337,14 +281,6 @@ void FreeRiccatiCpu(RiccatiBatch<T>& r);
 
 namespace cpu {
 
-// Returns false if a stage factorization failed.
-template <class T>
-bool RiccatiBackwardItem(const RiccatiItem<T>& r);
-template <class T>
-void RiccatiForwardItem(const RiccatiItem<T>& r);
-template <class T>
-void RiccatiBackwardLinearItem(const RiccatiItem<T>& r);
-
 // With equality constraints or without, depending on r.HasEq().
 template <class T>
 RiccatiStatus RiccatiFactorize(const RiccatiItem<T>& r);
@@ -355,12 +291,6 @@ RiccatiStatus RiccatiSolve(const RiccatiItem<T>& r);
 
 #ifdef BOCQP_HAVE_CUDA
 
-template <class T>
-void RiccatiBackwardBatch(const RiccatiBatch<T>& r, cudaStream_t stream);
-template <class T>
-void RiccatiForwardBatch(const RiccatiBatch<T>& r, cudaStream_t stream);
-template <class T>
-void RiccatiBackwardLinearBatch(const RiccatiBatch<T>& r, cudaStream_t stream);
 template <class T>
 void RiccatiFactorizeBatch(const RiccatiBatch<T>& r, cudaStream_t stream);
 template <class T>
@@ -378,14 +308,6 @@ void FreeRiccatiCuda(RiccatiBatch<T>& r);
 // see BOCQP_HAVE_CUDA too (through the bocqp_cuda target) but not __device__.
 #ifdef __CUDACC__
 namespace cuda {
-
-// Returns false if a stage factorization failed.
-template <class T>
-__device__ bool RiccatiBackwardItem(const RiccatiItem<T>& r);
-template <class T>
-__device__ void RiccatiForwardItem(const RiccatiItem<T>& r);
-template <class T>
-__device__ void RiccatiBackwardLinearItem(const RiccatiItem<T>& r);
 
 // With equality constraints or without, depending on r.HasEq(). The status is
 // the same in every thread of the block.

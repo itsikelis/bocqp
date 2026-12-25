@@ -34,9 +34,10 @@ template <class T>
 struct IpmParameters {
     // Riccati Solver Parameters //
     // Regularization of the factorizations (see Riccati). The Newton residuals
-    // are those of the original problem, so these do not bias the solution.
+    // are those of the original problem, so it does not bias the solution.
     T riccati_gamma = T(0);
-    T riccati_eps = T(0);
+    // Rank tolerance of the equality constraints (see Riccati::rank_tol)
+    T riccati_rank_tol = T(0);
 
     // Tolerances
     // Absolute, on the inf-norm of each residual.
@@ -84,7 +85,7 @@ struct IpmProblem {
     size_t horizon;
     size_t n_x;
     size_t n_u;
-    size_t n_h = 0;  // 0, or 1 <= n_h <= n_u
+    size_t n_h = 0;  // at most n_x + n_u, see Riccati
     size_t n_c;      // rows per stage (may be 0)
 
     // Problem Matrices //
@@ -152,21 +153,8 @@ struct IpmProblem {
     T* rc;  // [n_batch, horizon, n_u]
     T* Sc;  // [n_batch, horizon, n_u, n_x]
 
-    // Inner LQR outputs and state (see Riccati). P, Ku and fac are reused by
-    // the corrector.
-    T* Ku;             // [n_batch, horizon, n_u, n_x]
-    T* ku;             // [n_batch, horizon, n_u]
-    T* P;              // [n_batch, horizon+1, n_x, n_x]
-    T* p;              // [n_batch, horizon+1, n_x]
-    T* Knu = nullptr;  // [n_batch, horizon, n_h, n_x]
-    T* knu = nullptr;  // [n_batch, horizon, n_h]
-    T* PA;             // [n_batch, n_x, n_x]
-    T* PB;             // [n_batch, n_x, n_u]
-    T* lin;            // [n_batch, n_x]
-    T* W;              // [n_batch, n_u+n_h, n_x+1]
-    T* Ws;             // [n_batch, n_u+n_h, n_x+1]
-    T* fac;            // [n_batch, horizon, n_u+n_h, n_u+n_h]
-    int* piv;          // [n_batch, horizon, n_u+n_h]
+    // Inner LQR (see Riccati). The factors are reused by the corrector.
+    RiccatiFactors<T> factors;
 
     // Residuals of the KKT conditions
     T* res_x;    // [n_batch, horizon+1, n_x] stationarity, state rows
@@ -201,7 +189,6 @@ struct IpmProblem {
     // View of batch item i.
     BOCQP_HD IpmProblem<T, false> Item(size_t i) const {
         const size_t H = horizon;
-        const size_t n_ext = n_u + n_h;
 
         IpmProblem<T, false> s{};
         s.n_batch = 1;
@@ -220,9 +207,9 @@ struct IpmProblem {
         s.R = R + i * H * n_u * n_u;
         s.r = r + i * H * n_u;
         s.S = S + i * H * n_u * n_x;
-        s.C = C + i * H * n_h * n_x;
-        s.D = D + i * H * n_h * n_u;
-        s.d = d + i * H * n_h;
+        s.C = OffsetPtr(C, i * H * n_h * n_x);
+        s.D = OffsetPtr(D, i * H * n_h * n_u);
+        s.d = OffsetPtr(d, i * H * n_h);
         s.M = M + i * (H + 1) * n_c * n_x;
         s.N = N + i * H * n_c * n_u;
         s.n = n + i * (H + 1) * n_c;
@@ -233,7 +220,7 @@ struct IpmProblem {
         s.x = x + i * (H + 1) * n_x;
         s.u = u + i * H * n_u;
         s.mu = mu + i * (H + 1) * n_x;
-        s.nu = nu + i * H * n_h;
+        s.nu = OffsetPtr(nu, i * H * n_h);
         s.ksi = ksi + i * (H + 1) * n_c;
         s.lam_l = lam_l + i * (H + 1) * n_c;
         s.lam_u = lam_u + i * (H + 1) * n_c;
@@ -255,19 +242,7 @@ struct IpmProblem {
         s.Sc = Sc + i * H * n_u * n_x;
 
         // Inner LQR
-        s.Ku = Ku + i * H * n_u * n_x;
-        s.ku = ku + i * H * n_u;
-        s.P = P + i * (H + 1) * n_x * n_x;
-        s.p = p + i * (H + 1) * n_x;
-        s.Knu = Knu + i * H * n_h * n_x;
-        s.knu = knu + i * H * n_h;
-        s.PA = PA + i * n_x * n_x;
-        s.PB = PB + i * n_x * n_u;
-        s.lin = lin + i * n_x;
-        s.W = W + i * n_ext * (n_x + 1);
-        s.Ws = Ws + i * n_ext * (n_x + 1);
-        s.fac = fac + i * H * n_ext * n_ext;
-        s.piv = piv + i * H * n_ext;
+        s.factors = factors.Item(i, H, n_x, n_u, n_h);
 
         // Newton residuals and step, scratch
         s.res_x = res_x + i * (H + 1) * n_x;
@@ -310,7 +285,7 @@ using IpmProblemItem = IpmProblem<T, false>;
 template <class T, class F>
 void ForEachIpmArray(IpmProblemBatched<T>& p, F&& f) {
     const size_t N = p.n_batch, H = p.horizon, nx = p.n_x, nu = p.n_u,
-                 nh = p.n_h, nc = p.n_c, ne = p.n_u + p.n_h;
+                 nh = p.n_h, nc = p.n_c;
     // Problem
     f(p.A, N * H * nx * nx);
     f(p.B, N * H * nx * nu);
@@ -352,19 +327,7 @@ void ForEachIpmArray(IpmProblemBatched<T>& p, F&& f) {
     f(p.rc, N * H * nu);
     f(p.Sc, N * H * nu * nx);
     // Inner LQR
-    f(p.Ku, N * H * nu * nx);
-    f(p.ku, N * H * nu);
-    f(p.P, N * (H + 1) * nx * nx);
-    f(p.p, N * (H + 1) * nx);
-    f(p.Knu, N * H * nh * nx);
-    f(p.knu, N * H * nh);
-    f(p.PA, N * nx * nx);
-    f(p.PB, N * nx * nu);
-    f(p.lin, N * nx);
-    f(p.W, N * ne * (nx + 1));
-    f(p.Ws, N * ne * (nx + 1));
-    f(p.fac, N * H * ne * ne);
-    f(p.piv, N * H * ne);
+    ForEachFactorsArray(p.factors, N, H, nx, nu, nh, nh > 0, f);
     // Newton residuals and step, scratch
     f(p.res_x, N * (H + 1) * nx);
     f(p.res_u, N * H * nu);
@@ -404,7 +367,7 @@ BOCQP_HD Riccati<T, is_batched> MakeRiccati(
     r.n_u = prob.n_u;
     r.n_h = prob.n_h;
     r.gamma = params.riccati_gamma;
-    r.eps = params.riccati_eps;
+    r.rank_tol = params.riccati_rank_tol;
 
     r.A = prob.A;
     r.B = prob.B;
@@ -422,19 +385,7 @@ BOCQP_HD Riccati<T, is_batched> MakeRiccati(
     r.u = prob.du;
     r.mu = prob.dmu;
     r.nu = prob.dnu;
-    r.Ku = prob.Ku;
-    r.ku = prob.ku;
-    r.P = prob.P;
-    r.p = prob.p;
-    r.Knu = prob.Knu;
-    r.knu = prob.knu;
-    r.PA = prob.PA;
-    r.PB = prob.PB;
-    r.lin = prob.lin;
-    r.W = prob.W;
-    r.Ws = prob.Ws;
-    r.fac = prob.fac;
-    r.piv = prob.piv;
+    r.factors = prob.factors;
 
     return r;
 }
@@ -445,7 +396,8 @@ void Ipm(const IpmParameters<T>&, const IpmProblemBatched<T>&);
 
 // Allocates (zero-initialized) every array of an IpmProblem in host memory; the
 // user then fills the problem fields. n_h > 0 adds the stage equality fields.
-// Throws std::invalid_argument if n_h > n_u. Release with FreeIpmCpu, once.
+// Throws std::invalid_argument if n_h > n_x + n_u. Release with FreeIpmCpu,
+// once.
 template <class T>
 IpmProblemBatched<T> MakeIpmCpu(size_t n_batch, size_t horizon, size_t n_x,
                                 size_t n_u, size_t n_c, size_t n_h = 0);

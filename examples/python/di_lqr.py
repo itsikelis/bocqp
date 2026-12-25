@@ -64,13 +64,13 @@ def main():
     )
     fill_double_integrator(lqr, 0.1, x0)
 
-    # Backward then forward pass; nothing is allocated. The solution is
+    # Factorize, then solve; nothing is allocated. The solution is
     # written to lqr.x, lqr.u, lqr.mu.
     if device.type == "cuda":
         torch.cuda.synchronize(device)
     t0 = time.perf_counter()
-    bocqp.RiccatiBackwardBatched(lqr)
-    bocqp.RiccatiForwardBatched(lqr)
+    bocqp.RiccatiFactorizeBatched(lqr)
+    bocqp.RiccatiSolveBatched(lqr)
     if device.type == "cuda":
         torch.cuda.synchronize(device)
     ms = 1e3 * (time.perf_counter() - t0)

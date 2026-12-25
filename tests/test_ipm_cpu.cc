@@ -80,8 +80,8 @@ TEST_CASE_TEMPLATE("Ipm CPU without finite bounds", T, float, double) {
         std::copy_n(prob.C, N * H * d.n_h * d.n_x, lqr.C);
         std::copy_n(prob.D, N * H * d.n_h * d.n_u, lqr.D);
         std::copy_n(prob.d, N * H * d.n_h, lqr.d);
-        RiccatiBackwardBatch(lqr);
-        RiccatiForwardBatch(lqr);
+        RiccatiFactorizeBatch(lqr);
+        RiccatiSolveBatch(lqr);
 
         CheckSolved(prob);
         const std::vector<double> x(lqr.x, lqr.x + N * (H + 1) * d.n_x);

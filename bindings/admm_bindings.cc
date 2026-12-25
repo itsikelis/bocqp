@@ -27,7 +27,7 @@ using Params = AdmmParameters<double>;
 template <class T, class F>
 void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     const size_t N = p.n_batch, H = p.horizon, nx = p.n_x, nu = p.n_u,
-                 nh = p.n_h, nc = p.n_c, ne = p.n_u + p.n_h;
+                 nh = p.n_h, nc = p.n_c;
     // Problem
     f("A", p.A, {N, H, nx, nx});
     f("B", p.B, {N, H, nx, nu});
@@ -65,20 +65,8 @@ void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     f("Rc", p.Rc, {N, H, nu, nu});
     f("rc", p.rc, {N, H, nu});
     f("Sc", p.Sc, {N, H, nu, nx});
-    // Inner LQR
-    f("Ku", p.Ku, {N, H, nu, nx});
-    f("ku", p.ku, {N, H, nu});
-    f("P", p.P, {N, H + 1, nx, nx});
-    f("p", p.p, {N, H + 1, nx});
-    f("Knu", p.Knu, {N, H, nh, nx});
-    f("knu", p.knu, {N, H, nh});
-    f("PA", p.PA, {N, nx, nx});
-    f("PB", p.PB, {N, nx, nu});
-    f("lin", p.lin, {N, nx});
-    f("W", p.W, {N, ne, nx + 1});
-    f("Ws", p.Ws, {N, ne, nx + 1});
-    f("fac", p.fac, {N, H, ne, ne});
-    f("piv", p.piv, {N, H, ne});
+    // Inner LQR (see RiccatiFactors)
+    RiccatiFactorsFields(p.factors, N, H, nx, nu, nh, nh > 0, f);
     // Previous iterates and scratch
     f("x_prev", p.x_prev, {N, H + 1, nx});
     f("u_prev", p.u_prev, {N, H, nu});
@@ -146,7 +134,7 @@ template <class T>
 AdmmParameters<T> Cast(const Params& d) {
     AdmmParameters<T> p{};
     p.riccati_gamma = T(d.riccati_gamma);
-    p.riccati_eps = T(d.riccati_eps);
+    p.riccati_rank_tol = T(d.riccati_rank_tol);
     p.abs_tol = T(d.abs_tol);
     p.rel_tol = T(d.rel_tol);
     p.max_iter = d.max_iter;
@@ -206,7 +194,7 @@ void BindAdmm(nb::module_& m) {
         "float64 and converted for float32 problems.")
         .def(nb::init<>())
         .def_rw("riccati_gamma", &Params::riccati_gamma)
-        .def_rw("riccati_eps", &Params::riccati_eps)
+        .def_rw("riccati_rank_tol", &Params::riccati_rank_tol)
         .def_rw("abs_tol", &Params::abs_tol)
         .def_rw("rel_tol", &Params::rel_tol)
         .def_rw("max_iter", &Params::max_iter)

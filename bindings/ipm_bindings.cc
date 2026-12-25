@@ -27,7 +27,7 @@ using Params = IpmParameters<double>;
 template <class T, class F>
 void IpmFields(IpmProblemBatched<T>& p, F&& f) {
     const size_t N = p.n_batch, H = p.horizon, nx = p.n_x, nu = p.n_u,
-                 nh = p.n_h, nc = p.n_c, ne = p.n_u + p.n_h;
+                 nh = p.n_h, nc = p.n_c;
     // Problem
     f("A", p.A, {N, H, nx, nx});
     f("B", p.B, {N, H, nx, nu});
@@ -68,20 +68,8 @@ void IpmFields(IpmProblemBatched<T>& p, F&& f) {
     f("Rc", p.Rc, {N, H, nu, nu});
     f("rc", p.rc, {N, H, nu});
     f("Sc", p.Sc, {N, H, nu, nx});
-    // Inner LQR
-    f("Ku", p.Ku, {N, H, nu, nx});
-    f("ku", p.ku, {N, H, nu});
-    f("P", p.P, {N, H + 1, nx, nx});
-    f("p", p.p, {N, H + 1, nx});
-    f("Knu", p.Knu, {N, H, nh, nx});
-    f("knu", p.knu, {N, H, nh});
-    f("PA", p.PA, {N, nx, nx});
-    f("PB", p.PB, {N, nx, nu});
-    f("lin", p.lin, {N, nx});
-    f("W", p.W, {N, ne, nx + 1});
-    f("Ws", p.Ws, {N, ne, nx + 1});
-    f("fac", p.fac, {N, H, ne, ne});
-    f("piv", p.piv, {N, H, ne});
+    // Inner LQR (see RiccatiFactors)
+    RiccatiFactorsFields(p.factors, N, H, nx, nu, nh, nh > 0, f);
     // Newton residuals and step, scratch
     f("res_x", p.res_x, {N, H + 1, nx});
     f("res_u", p.res_u, {N, H, nu});
@@ -157,7 +145,7 @@ template <class T>
 IpmParameters<T> Cast(const Params& d) {
     IpmParameters<T> p{};
     p.riccati_gamma = T(d.riccati_gamma);
-    p.riccati_eps = T(d.riccati_eps);
+    p.riccati_rank_tol = T(d.riccati_rank_tol);
     p.tol_stat = T(d.tol_stat);
     p.tol_eq = T(d.tol_eq);
     p.tol_ineq = T(d.tol_ineq);
@@ -215,7 +203,7 @@ void BindIpm(nb::module_& m) {
                        "float64 and converted for float32 problems.")
         .def(nb::init<>())
         .def_rw("riccati_gamma", &Params::riccati_gamma)
-        .def_rw("riccati_eps", &Params::riccati_eps)
+        .def_rw("riccati_rank_tol", &Params::riccati_rank_tol)
         .def_rw("tol_stat", &Params::tol_stat)
         .def_rw("tol_eq", &Params::tol_eq)
         .def_rw("tol_ineq", &Params::tol_ineq)

@@ -13,27 +13,6 @@ namespace cuda {
 namespace {
 
 template <class T>
-__global__ void BackwardKernel(RiccatiBatch<T> r) {
-    const size_t i = blockIdx.x;
-    const RiccatiItem<T> r_i = r.Item(i);
-    RiccatiBackwardItem<T>(r_i);
-}
-
-template <class T>
-__global__ void ForwardKernel(RiccatiBatch<T> r) {
-    const size_t i = blockIdx.x;
-    const RiccatiItem<T> r_i = r.Item(i);
-    RiccatiForwardItem<T>(r_i);
-}
-
-template <class T>
-__global__ void BackwardLinearKernel(RiccatiBatch<T> r) {
-    const size_t i = blockIdx.x;
-    const RiccatiItem<T> r_i = r.Item(i);
-    RiccatiBackwardLinearItem<T>(r_i);
-}
-
-template <class T>
 __global__ void FactorizeKernel(RiccatiBatch<T> r) {
     const RiccatiItem<T> r_i = r.Item(blockIdx.x);
     const RiccatiStatus status = RiccatiFactorize<T>(r_i);
@@ -67,24 +46,6 @@ void Launch(void (*kernel)(RiccatiBatch<T>), const RiccatiBatch<T>& r,
 
 }  // namespace
 }  // namespace cuda
-
-template <class T>
-void RiccatiBackwardBatch(const RiccatiBatch<T>& r, cudaStream_t stream) {
-    cuda::Launch(cuda::BackwardKernel<T>, r, stream,
-                 "riccati backward kernel launch");
-}
-
-template <class T>
-void RiccatiForwardBatch(const RiccatiBatch<T>& r, cudaStream_t stream) {
-    cuda::Launch(cuda::ForwardKernel<T>, r, stream,
-                 "riccati forward kernel launch");
-}
-
-template <class T>
-void RiccatiBackwardLinearBatch(const RiccatiBatch<T>& r, cudaStream_t stream) {
-    cuda::Launch(cuda::BackwardLinearKernel<T>, r, stream,
-                 "riccati backward linear kernel launch");
-}
 
 template <class T>
 void RiccatiFactorizeBatch(const RiccatiBatch<T>& r, cudaStream_t stream) {
@@ -141,12 +102,6 @@ void FreeRiccatiCuda(RiccatiBatch<T>& r) {
     template void RiccatiFactorizeBatch<T>(const RiccatiBatch<T>&,            \
                                            cudaStream_t);                     \
     template void RiccatiSolveBatch<T>(const RiccatiBatch<T>&, cudaStream_t); \
-    template void RiccatiBackwardBatch<T>(const RiccatiBatch<T>&,             \
-                                          cudaStream_t);                      \
-    template void RiccatiForwardBatch<T>(const RiccatiBatch<T>&,              \
-                                         cudaStream_t);                       \
-    template void RiccatiBackwardLinearBatch<T>(const RiccatiBatch<T>&,       \
-                                                cudaStream_t);                \
     template RiccatiBatch<T> MakeRiccatiCuda<T>(size_t, size_t, size_t,       \
                                                 size_t, size_t, size_t);      \
     template void FreeRiccatiCuda<T>(RiccatiBatch<T>&);

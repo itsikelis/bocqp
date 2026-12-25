@@ -332,8 +332,8 @@ __device__ T SolveCorrector(const IpmProblemItem<T>& prob,
                             bool second_order) {
     SetComplementarity(prob, target, second_order);
     BuildLinear(prob);
-    RiccatiBackwardLinearItem<T>(riccati);
-    RiccatiForwardItem<T>(riccati);
+    // Feasible, as in the predictor: the constraints have not changed.
+    RiccatiSolve<T>(riccati);
     return RecoverStep(prob);
 }
 
@@ -349,8 +349,9 @@ __device__ IpmStatus Iterate(const IpmParameters<T>& params,
     SetComplementarity(prob, tau_min, false);
     BuildQuadratic(prob);
     BuildLinear(prob);
-    if (!RiccatiBackwardItem<T>(riccati)) return IpmStatus::kFailed;
-    RiccatiForwardItem<T>(riccati);
+    if (RiccatiFactorize<T>(riccati) != RiccatiStatus::kSuccess ||
+        RiccatiSolve<T>(riccati) != RiccatiStatus::kSuccess)
+        return IpmStatus::kFailed;
     T alpha = RecoverStep(prob);
 
     if (n_active > 0) {
@@ -418,12 +419,11 @@ template <class T>
 void Run(const IpmParameters<T>& params, const IpmProblemBatched<T>& prob,
          cudaStream_t stream) {
     if (prob.n_batch == 0) return;
-    const int n_ext = prob.n_u + prob.n_h;
 
     // One block per batch item; every buffer is pre-allocated in `prob`, so
     // there is no workspace and no per-block scratch.
-    const int n_dim = std::max(
-        {static_cast<int>(prob.n_x), n_ext, static_cast<int>(prob.n_c)});
+    const int n_dim = std::max(static_cast<int>(prob.n_x + prob.n_u),
+                               static_cast<int>(prob.n_c));
     int dev = 0;
     CudaCheck(cudaGetDevice(&dev), "cudaGetDevice");
     const int n_threads = ThreadsPerItem(
@@ -444,7 +444,7 @@ void Ipm(const IpmParameters<T>& params, const IpmProblemBatched<T>& prob,
 template <class T>
 IpmProblemBatched<T> MakeIpmCuda(size_t n_batch, size_t horizon, size_t n_x,
                                  size_t n_u, size_t n_c, size_t n_h) {
-    if (n_h > n_u) throw std::invalid_argument("need n_h <= n_u");
+    if (n_h > n_x + n_u) throw std::invalid_argument("need n_h <= n_x + n_u");
     // Value-initialized: every array starts as nullptr, so FreeIpmCuda can
     // clean up after a failed allocation.
     IpmProblemBatched<T> p{};

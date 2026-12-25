@@ -49,13 +49,15 @@ BOCQP_HD T SemidefiniteTol() {
 }
 
 // Diagonal entry of the factor from the pivot d, with diag the diagonal entry
-// before the elimination and n the size of the matrix. 0 drops the column, NaN
-// rejects the matrix. Without semidefinite, the pivot has to be positive.
+// before the elimination. 0 drops the column, NaN rejects the matrix. Without
+// semidefinite, the pivot has to be positive. The threshold is not scaled with
+// the size of the matrix: next to the large barrier weights of the IPM, a small
+// pivot is still real curvature, and dropping it stalls the iteration in float.
 template <class T>
-BOCQP_HD T CholPivot(T d, T diag, int n, bool semidefinite) {
+BOCQP_HD T CholPivot(T d, T diag, bool semidefinite) {
     const T a = diag < T(0) ? -diag : diag;
     if (!(d < T(INFINITY))) return T(NAN);  // also if d is NaN
-    if (d > (semidefinite ? T(n) * Eps<T>() * a : T(0))) return Sqrt(d);
+    if (d > (semidefinite ? Eps<T>() * a : T(0))) return Sqrt(d);
     return semidefinite && d >= -SemidefiniteTol<T>() * a ? T(0) : T(NAN);
 }
 

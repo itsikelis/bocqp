@@ -242,13 +242,14 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
         AugmentLinear(params, prob_i);
 
         // 3: inner LQR
-        if (rho_changed)
-            RiccatiBackwardItem<T>(riccati_i);
-        else
-            RiccatiBackwardLinearItem<T>(riccati_i);
-
+        RiccatiStatus lqr = RiccatiStatus::kSuccess;
+        if (rho_changed) lqr = RiccatiFactorize<T>(riccati_i);
         rho_changed = false;
-        RiccatiForwardItem<T>(riccati_i);
+        if (lqr == RiccatiStatus::kSuccess) lqr = RiccatiSolve<T>(riccati_i);
+        if (lqr != RiccatiStatus::kSuccess) {
+            status = AdmmStatus::kFailed;
+            break;
+        }
 
         // 4-5. Scratch: tmp = M x + N u at the new iterate, consumed by the
         // relaxation / z projection / ksi update
@@ -305,12 +306,11 @@ template <class T>
 void Run(const AdmmParameters<T>& params, const AdmmProblemBatched<T>& prob,
          cudaStream_t stream) {
     if (prob.n_batch == 0) return;
-    const int n_ext = prob.n_u + prob.n_h;
 
     // One block per batch item; every buffer is pre-allocated in `prob`, so
     // there is no workspace and no per-block scratch.
-    const int n_dim = std::max(
-        {static_cast<int>(prob.n_x), n_ext, static_cast<int>(prob.n_c)});
+    const int n_dim = std::max(static_cast<int>(prob.n_x + prob.n_u),
+                               static_cast<int>(prob.n_c));
     int dev = 0;
     CudaCheck(cudaGetDevice(&dev), "cudaGetDevice");
     const int n_threads = ThreadsPerItem(
@@ -331,7 +331,7 @@ void Admm(const AdmmParameters<T>& params, const AdmmProblemBatched<T>& prob,
 template <class T>
 AdmmProblemBatched<T> MakeAdmmCuda(size_t n_batch, size_t horizon, size_t n_x,
                                    size_t n_u, size_t n_c, size_t n_h) {
-    if (n_h > n_u) throw std::invalid_argument("need n_h <= n_u");
+    if (n_h > n_x + n_u) throw std::invalid_argument("need n_h <= n_x + n_u");
     // Value-initialized: every array starts as nullptr, so FreeAdmmCuda can
     // clean up after a failed allocation.
     AdmmProblemBatched<T> p{};

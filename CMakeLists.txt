@@ -56,6 +56,12 @@ if(BOCQP_ENABLE_CUDA)
   )
   target_include_directories(bocqp_cuda PUBLIC include PRIVATE src)
   set_target_properties(bocqp_cuda PROPERTIES CUDA_STANDARD 17)
+  # Without a cap the solver kernels use up to 255 registers, which leaves few
+  # threads per batch item (see ThreadsPerItem) and costs up to 2x in time.
+  target_compile_options(
+    bocqp_cuda
+    PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-maxrregcount=128>
+  )
   target_link_libraries(bocqp_cuda PUBLIC CUDA::cudart_static)
   # Makes the public headers declare the *Cuda functions.
   target_compile_definitions(bocqp_cuda PUBLIC BOCQP_HAVE_CUDA)
