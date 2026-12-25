@@ -37,23 +37,16 @@ test case runs for `float` and `double`, over the batches of `kCases`:
 | `Admm CPU vs OSQP` | `kSolved`, and `x`, `u` match OSQP on the same problem             |
 | `Admm CPU KKT`     | the KKT conditions of the solution (`x`, `u`, `mu`, `nu`, `ksi`)   |
 | `Admm CUDA ...`    | the same on the GPU; passes with a message when there is no device   |
-| `Ipm ...`          | as for Admm, on both backends, and the cases below                   |
-
-The IPM is also tested without finite bounds, with `lb == ub` rows, from warm
-starts, with a failed factorization, and for agreement between the CPU and the
-GPU. Where `float` is not reliable (`lb == ub` rows, warm starts) the tests
-state how many items may stay unsolved.
 
 - `tests/cases.h`: the problem sizes `kCases`
-  (`{n_batch, horizon, n_x, n_u, n_h, n_c, n_h_K, n_h_state}`), the Admm and Ipm
+  (`{n_batch, horizon, n_x, n_u, n_h, n_c, n_h_K, n_h_state}`), the Admm
   parameters and the tolerances. Add a row to test another size.
-- `tests/random_problem.h`: `MakeRandomAdmmCpu` / `MakeRandomAdmmCuda` and
-  `MakeRandomIpmCpu` / `MakeRandomIpmCuda`, seeded random batches (the same
-  seed gives the same batch on all). The items are convex, have stable dynamics
-  and are feasible by construction; some bounds are active at the optimum.
+- `tests/random_problem.h`: `MakeRandomAdmmCpu` / `MakeRandomAdmmCuda`,
+  seeded random batches (the same seed gives the same batch on both). The items
+  are convex, have stable dynamics and are feasible by construction; some bounds
+  are active at the optimum.
 - `tests/riccati_helpers.h`: the problem sizes `kRiccatiCases`, the KKT check and
   the failure cases of the Riccati tests.
-- `tests/ipm_helpers.h`: checks shared by the CPU and CUDA tests of the IPM.
 - `tests/solve_osqp.h`: the same QP, solved per item with OSQP.
 - `tests/kkt.h`: the KKT conditions recomputed from the problem data. Items
   that did not reach `kSolved` are reported, not checked.
@@ -79,14 +72,13 @@ change. For a CPU-only build pass
 `--config-settings=cmake.define.BOCQP_ENABLE_CUDA=OFF` (or build with plain
 CMake: `-DBOCQP_BUILD_PYTHON=ON -DPython_EXECUTABLE=.venv/bin/python`).
 
-`python/bocqp/solve.py` follows the C++ API: `MakeRiccati`,
-`MakeAdmmProblem` and `MakeIpmProblem` allocate a batch (the factories, with
-`device` and `dtype` in place of the Cpu/Cuda and float/double variants) whose
-arrays are torch tensors viewing the C++ memory; fill them in place and call
-`RiccatiFactorizeBatched`, `RiccatiSolveBatched`, `AdmmBatched` or
-`IpmBatched`. The structs, the parameters and the enums come from the nanobind
-module (`bindings/`). On CUDA the solves run asynchronously on `stream`, by
-default torch's current stream. As in C++, the equality-constrained recursion
+`python/bocqp/solve.py` follows the C++ API: `MakeRiccati` and
+`MakeAdmmProblem` allocate a batch (the factories, with `device` and `dtype` in
+place of the Cpu/Cuda and float/double variants) whose arrays are torch tensors
+viewing the C++ memory; fill them in place and call `RiccatiFactorizeBatched`,
+`RiccatiSolveBatched` or `AdmmBatched`. The structs, the parameters and the
+enums come from the nanobind module (`bindings/`). On CUDA the solves run
+asynchronously on `stream`, by default torch's current stream. As in C++, the equality-constrained recursion
 is used when `n_h > 0` or `n_h_K > 0`.
 
 ## Code style

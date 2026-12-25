@@ -142,8 +142,8 @@ void ForEachFactorsArray(RiccatiFactors<T>& s, size_t N, size_t H, size_t nx,
     f(s.work, N * RiccatiFactors<T>::WorkSize(nx, nu, nh, has_eq));
 }
 
-// The same for the arrays that only CUDA uses. p is a batched Riccati,
-// AdmmProblem or IpmProblem.
+// The same for the arrays that only CUDA uses. p is a batched Riccati or
+// AdmmProblem.
 template <class P, class F>
 void ForEachCudaFactorsArray(P& p, F&& f) {
     const size_t N = p.n_batch, H = p.horizon, nx = p.n_x, nh = p.n_h,

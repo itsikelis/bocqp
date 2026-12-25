@@ -1,9 +1,8 @@
 #ifndef SRC_CPU_QP_COMMON_H_
 #define SRC_CPU_QP_COMMON_H_
-// Parts of the inequality-constrained LQR shared by the ADMM and the IPM: the
-// cost augmented with weighted constraint rows, the constraint values and the
-// stationarity residual. `Problem` is AdmmProblem or IpmProblem, which use the
-// same names for the fields read here.
+// Parts of the inequality-constrained LQR: the cost augmented with weighted
+// constraint rows, the constraint values and the stationarity residual.
+// `Problem` is a struct with the field names of AdmmProblem.
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -95,8 +94,7 @@ void ConstraintEval(const Problem<T, false>& prob, const T* x, const T* u,
 // Stationarity of the original QP at the (x, u, mu, nu, ksi) of `prob`;
 // see src/cuda/qp_common.cuh.
 template <class T, template <class, bool> class Problem>
-Stationarity<T> CalculateStationarity(const Problem<T, false>& prob, T gamma,
-                                      T* res_x = nullptr, T* res_u = nullptr) {
+Stationarity<T> CalculateStationarity(const Problem<T, false>& prob, T gamma) {
     const int horizon = prob.horizon;
     const int n_x = prob.n_x;
     const int n_u = prob.n_u;
@@ -131,7 +129,7 @@ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob, T gamma,
                                    std::max(std::abs(lin[j]), std::abs(a[j]))));
         }
     };
-    for (int k = res_x != nullptr ? 0 : 1; k <= horizon; ++k) {
+    for (int k = 1; k <= horizon; ++k) {
         const bool last = k == horizon;
         ConstVecMap<T> xk(x + k * n_x, n_x), ksik(ksi + k * n_c, n_c);
         hx.noalias() = ConstMatMap<T>(prob.Q + k * sz_xx, n_x, n_x) * xk;
@@ -154,10 +152,7 @@ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob, T gamma,
                     ConstMatMap<T>(prob.C + k * sz_hx, n_h, n_x).transpose() *
                     ConstVecMap<T>(nu + k * n_h, n_h);
         }
-        if (k > 0) acc(hx, prob.q + k * n_x, ay);
-        if (res_x != nullptr)
-            VecMap<T>(res_x + k * n_x, n_x) =
-                hx + ConstVecMap<T>(prob.q + k * n_x, n_x) + ay;
+        acc(hx, prob.q + k * n_x, ay);
     }
     for (int k = 0; k < horizon; ++k) {
         ConstVecMap<T> uk(u + k * n_u, n_u);
@@ -176,9 +171,6 @@ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob, T gamma,
                 ConstMatMap<T>(prob.D + k * sz_hu, n_h, n_u).transpose() *
                 ConstVecMap<T>(nu + k * n_h, n_h);
         acc(hu, prob.r + k * n_u, au);
-        if (res_u != nullptr)
-            VecMap<T>(res_u + k * n_u, n_u) =
-                hu + ConstVecMap<T>(prob.r + k * n_u, n_u) + au;
     }
     return out;
 }

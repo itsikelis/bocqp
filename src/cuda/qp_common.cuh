@@ -1,9 +1,8 @@
 #ifndef SRC_CUDA_QP_COMMON_CUH_
 #define SRC_CUDA_QP_COMMON_CUH_
-// Parts of the inequality-constrained LQR shared by the ADMM and the IPM: the
-// cost augmented with weighted constraint rows, the constraint values and the
-// stationarity residual. `Problem` is AdmmProblem or IpmProblem, which use the
-// same names for the fields read here.
+// Parts of the inequality-constrained LQR: the cost augmented with weighted
+// constraint rows, the constraint values and the stationarity residual.
+// `Problem` is a struct with the field names of AdmmProblem.
 // Block-cooperative: every thread of the block calls them with identical
 // arguments, and the arrays they write are visible to the whole block on
 // return.
@@ -106,13 +105,10 @@ __device__ void ConstraintEval(const Problem<T, false>& prob, const T* x,
 //   nu) u rows:          (R + gamma I) u + S x + r + B^T mu_{k+1} + N^T ksi (+
 //   D^T nu)
 // (no S, A, C terms but C_K^T nu_K at the terminal stage; x_0 is fixed so its
-// rows are left out of the norms). The rows are also written to res_x
-// [horizon+1, n_x] (including those of x_0) and res_u [horizon, n_u] when these
-// are given (both or neither).
+// rows are left out of the norms).
 template <class T, template <class, bool> class Problem>
 __device__ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob,
-                                                 T gamma, T* res_x = nullptr,
-                                                 T* res_u = nullptr) {
+                                                 T gamma) {
     const int horizon = prob.horizon;
     const int n_x = prob.n_x;
     const int n_u = prob.n_u;
@@ -140,7 +136,7 @@ __device__ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob,
         const bool last = k == horizon;
         T hx = T(0), lin, ay = T(0);
         if (col < n_x) {
-            if (k == 0 && res_x == nullptr) continue;
+            if (k == 0) continue;
             const int a = col;
             for (int j = 0; j < n_x; ++j)
                 hx += prob.Q[k * sz_xx + a * n_x + j] * x[k * n_x + j];
@@ -180,15 +176,7 @@ __device__ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob,
                     ay += prob.D[k * sz_hu + j * n_u + a] * nu[k * n_h + j];
             }
         }
-        const T row = hx + lin + ay;
-        if (res_x != nullptr) {
-            if (col < n_x)
-                res_x[k * n_x + col] = row;
-            else
-                res_u[k * n_u + col - n_x] = row;
-            if (col < n_x && k == 0) continue;
-        }
-        const T res = fabs(row);
+        const T res = fabs(hx + lin + ay);
         rmax = fmax(rmax, NanToInf(res));
         nmax = fmax(nmax, fmax(fabs(hx), fmax(fabs(lin), fabs(ay))));
     }

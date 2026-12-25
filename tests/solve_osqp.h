@@ -1,5 +1,4 @@
-// Reference solution of an AdmmProblem or IpmProblem with OSQP, one sparse QP
-// per batch item.
+// Reference solution of an AdmmProblem with OSQP, one sparse QP per batch item.
 //
 // Variables z = [x_0, u_0, x_1, u_1, ..., x_{H-1}, u_{H-1}, x_H] and
 //   min  sum_k 1/2 x_k^T Q_k x_k + u_k^T S_k x_k + 1/2 u_k^T R_k u_k

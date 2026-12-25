@@ -248,21 +248,6 @@ __device__ T BlockMax(T v) {
     return r;
 }
 
-// Sum of v over the block; every thread gets the same (bitwise) result.
-// blockDim.x must be a multiple of 32.
-template <class T>
-__device__ T BlockSum(T v) {
-    __shared__ T warp_sum[32];
-    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
-    __syncthreads();  // warp_sum may still be read by a previous call
-    if ((threadIdx.x & 31) == 0) warp_sum[threadIdx.x >> 5] = v;
-    __syncthreads();
-    T r = warp_sum[0];
-    for (int w = 1; w < static_cast<int>(blockDim.x >> 5); ++w)
-        r += warp_sum[w];
-    return r;
-}
-
 }  // namespace la
 }  // namespace cuda
 }  // namespace bocqp

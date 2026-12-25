@@ -29,7 +29,6 @@ add_library(
   STATIC
   src/cpu/riccati_cpu.cc
   src/cpu/admm_cpu.cc
-  src/cpu/ipm_cpu.cc
 )
 target_include_directories(bocqp_cpu PUBLIC include PRIVATE src)
 target_link_libraries(bocqp_cpu PRIVATE OpenMP::OpenMP_CXX Eigen3::Eigen)
@@ -52,7 +51,6 @@ if(BOCQP_ENABLE_CUDA)
     STATIC
     src/cuda/riccati_cuda.cu
     src/cuda/admm_cuda.cu
-    src/cuda/ipm_cuda.cu
   )
   target_include_directories(bocqp_cuda PUBLIC include PRIVATE src)
   set_target_properties(bocqp_cuda PROPERTIES CUDA_STANDARD 17)
@@ -109,7 +107,6 @@ if(BOCQP_BUILD_PYTHON)
   set_target_properties(bocqp_cpu PROPERTIES POSITION_INDEPENDENT_CODE ON)
   nanobind_add_module(_bocqp NB_STATIC bindings/module.cc
                       bindings/riccati_bindings.cc bindings/admm_bindings.cc
-                      bindings/ipm_bindings.cc
   )
   target_include_directories(_bocqp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(_bocqp PRIVATE bocqp_cpu)

@@ -1,4 +1,4 @@
-// KKT conditions of the solution stored in an AdmmProblem or IpmProblem item
+// KKT conditions of the solution stored in an AdmmProblem item
 // (x, u and the multipliers mu, nu, ksi), recomputed in double from the problem
 // data, with the Lagrangian of solver_math.tex:
 //
@@ -162,7 +162,7 @@ Kkt ComputeKkt(const Problem<T, false>& p) {
     return out;
 }
 
-// Slack on the solver tolerance: Admm and Ipm stop on their own residuals
+// Slack on the solver tolerance: Admm stops on its own residuals
 // (solver_math.tex), which ComputeKkt measures slightly differently.
 constexpr double kKktSlack = 10.0;
 

@@ -19,7 +19,6 @@
 #include <vector>
 
 #include "bocqp/admm.h"
-#include "bocqp/ipm.h"
 
 namespace bocqp {
 namespace test {
@@ -305,20 +304,6 @@ AdmmProblemBatched<T> MakeRandomAdmmCpu(const ProblemDims& d,
     return prob;
 }
 
-// As MakeRandomAdmmCpu, for the IPM: the same seed gives the same batch.
-// Release with FreeIpmCpu.
-template <class T>
-IpmProblemBatched<T> MakeRandomIpmCpu(const ProblemDims& d, uint64_t seed = 0) {
-    const internal::RandomData data = internal::RandomBatch(d, seed);
-    IpmProblemBatched<T> prob = MakeIpmCpu<T>(d.n_batch, d.horizon, d.n_x,
-                                              d.n_u, d.n_c, d.n_h, d.n_h_K);
-    internal::ForEachProblemArray(prob, data,
-                                  [](T* dst, const std::vector<double>& src) {
-                                      std::copy(src.begin(), src.end(), dst);
-                                  });
-    return prob;
-}
-
 #ifdef BOCQP_HAVE_CUDA
 
 // As MakeRandomAdmmCpu, in device memory: the same seed gives the same batch.
@@ -329,28 +314,6 @@ AdmmProblemBatched<T> MakeRandomAdmmCuda(const ProblemDims& d,
     const internal::RandomData data = internal::RandomBatch(d, seed);
     AdmmProblemBatched<T> prob = MakeAdmmCuda<T>(d.n_batch, d.horizon, d.n_x,
                                                  d.n_u, d.n_c, d.n_h, d.n_h_K);
-    internal::ForEachProblemArray(
-        prob, data, [](T* dst, const std::vector<double>& src) {
-            if (src.empty()) return;
-            const std::vector<T> host(src.begin(), src.end());
-            const cudaError_t e =
-                cudaMemcpy(dst, host.data(), host.size() * sizeof(T),
-                           cudaMemcpyHostToDevice);
-            if (e != cudaSuccess)
-                throw std::runtime_error(std::string("cudaMemcpy: ") +
-                                         cudaGetErrorString(e));
-        });
-    return prob;
-}
-
-// As MakeRandomAdmmCuda, for the IPM: the same seed gives the same batch.
-// Release with FreeIpmCuda.
-template <class T>
-IpmProblemBatched<T> MakeRandomIpmCuda(const ProblemDims& d,
-                                       uint64_t seed = 0) {
-    const internal::RandomData data = internal::RandomBatch(d, seed);
-    IpmProblemBatched<T> prob = MakeIpmCuda<T>(d.n_batch, d.horizon, d.n_x,
-                                               d.n_u, d.n_c, d.n_h, d.n_h_K);
     internal::ForEachProblemArray(
         prob, data, [](T* dst, const std::vector<double>& src) {
             if (src.empty()) return;
