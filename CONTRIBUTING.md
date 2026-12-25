@@ -33,6 +33,7 @@ test case runs for `float` and `double`, over the batches of `kCases`:
 
 | Test case          | Checks, for every batch item                                         |
 |--------------------|----------------------------------------------------------------------|
+| `Riccati ...`      | the KKT conditions for every kind of equality, reuse of the factors, semidefinite costs, failure statuses, CPU and GPU agreement |
 | `Admm CPU vs OSQP` | `kSolved`, and `x`, `u` match OSQP on the same problem             |
 | `Admm CPU KKT`     | the KKT conditions of the solution (`x`, `u`, `mu`, `nu`, `ksi`)   |
 | `Admm CUDA ...`    | the same on the GPU; passes with a message when there is no device   |
@@ -44,12 +45,14 @@ GPU. Where `float` is not reliable (`lb == ub` rows, warm starts) the tests
 state how many items may stay unsolved.
 
 - `tests/cases.h`: the problem sizes `kCases`
-  (`{n_batch, horizon, n_x, n_u, n_h, n_c}`), the Admm and Ipm parameters
-  and the tolerances. Add a row to test another size.
+  (`{n_batch, horizon, n_x, n_u, n_h, n_c, n_h_K, n_h_state}`), the Admm and Ipm
+  parameters and the tolerances. Add a row to test another size.
 - `tests/random_problem.h`: `MakeRandomAdmmCpu` / `MakeRandomAdmmCuda` and
   `MakeRandomIpmCpu` / `MakeRandomIpmCuda`, seeded random batches (the same
   seed gives the same batch on all). The items are convex, have stable dynamics
   and are feasible by construction; some bounds are active at the optimum.
+- `tests/riccati_helpers.h`: the problem sizes `kRiccatiCases`, the KKT check and
+  the failure cases of the Riccati tests.
 - `tests/ipm_helpers.h`: checks shared by the CPU and CUDA tests of the IPM.
 - `tests/solve_osqp.h`: the same QP, solved per item with OSQP.
 - `tests/kkt.h`: the KKT conditions recomputed from the problem data. Items
@@ -80,11 +83,11 @@ CMake: `-DBOCQP_BUILD_PYTHON=ON -DPython_EXECUTABLE=.venv/bin/python`).
 `MakeAdmmProblem` and `MakeIpmProblem` allocate a batch (the factories, with
 `device` and `dtype` in place of the Cpu/Cuda and float/double variants) whose
 arrays are torch tensors viewing the C++ memory; fill them in place and call
-`RiccatiBackwardBatched`, `RiccatiForwardBatched`, `AdmmBatched` or
+`RiccatiFactorizeBatched`, `RiccatiSolveBatched`, `AdmmBatched` or
 `IpmBatched`. The structs, the parameters and the enums come from the nanobind
 module (`bindings/`). On CUDA the solves run asynchronously on `stream`, by
 default torch's current stream. As in C++, the equality-constrained recursion
-is used when `n_h > 0`.
+is used when `n_h > 0` or `n_h_K > 0`.
 
 ## Code style
 
@@ -119,7 +122,7 @@ frontend and need `nvcc` on the `PATH` (or `CUDA_PATH`).
 
 ### Naming exception: math symbols
 
-Names that are math symbols keep their mathematical spelling, even where Google naming would lowercase them. Examples: `A`, `B`, `Q`, `R`, `S`, `M`, `N`, `C`, `D`, `P`, `Ku`, `Knu`, `Pk`, `Rext`. This applies to variables, parameters and struct members.
+Names that are math symbols keep their mathematical spelling, even where Google naming would lowercase them. Examples: `A`, `B`, `Q`, `R`, `S`, `M`, `N`, `C`, `D`, `P`, `Ku`, `Knu`, `Pk`, `Rext`, and the suffix `_K` of the terminal stage (`C_K`, `nu_K`, `n_h_K`). This applies to variables, parameters and struct members.
 
 Everything else follows the Google rules: `CamelCase` types and functions,
 `kCamelCase` enumerators and constants, `snake_case` variables and members,

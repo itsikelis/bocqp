@@ -27,7 +27,7 @@ enum class IpmStatus : int32_t {
 enum class IpmWarmStart : int {
     kCold = 0,       // nothing
     kPrimal = 1,     // x, u
-    kPrimalDual = 2  // x, u, mu, nu, lam_l, lam_u, t_l, t_u
+    kPrimalDual = 2  // x, u, mu, nu, nu_K, lam_l, lam_u, t_l, t_u
 };
 
 template <class T>
@@ -42,7 +42,7 @@ struct IpmParameters {
     // Tolerances
     // Absolute, on the inf-norm of each residual.
     T tol_stat = T(1e-6);  // stationarity
-    T tol_eq = T(1e-6);    // dynamics and stage equalities
+    T tol_eq = T(1e-6);    // dynamics and equalities
     T tol_ineq = T(1e-6);  // lb <= M x + N u + n <= ub, with slacks
     T tol_comp = T(1e-6);  // products multiplier * slack
     // Relative part, added to the first three: rel_tol x the largest term of
@@ -85,8 +85,9 @@ struct IpmProblem {
     size_t horizon;
     size_t n_x;
     size_t n_u;
-    size_t n_h = 0;  // at most n_x + n_u, see Riccati
-    size_t n_c;      // rows per stage (may be 0)
+    size_t n_h = 0;    // at most n_x + n_u, see Riccati
+    size_t n_h_K = 0;  // terminal equalities, at most n_x
+    size_t n_c;        // rows per stage (may be 0)
 
     // Problem Matrices //
     // Same fields as AdmmProblem: LQR with optional stage equalities and the
@@ -110,6 +111,10 @@ struct IpmProblem {
     T* C = nullptr;  // [n_batch, horizon, n_h, n_x]
     T* D = nullptr;  // [n_batch, horizon, n_h, n_u]
     T* d = nullptr;  // [n_batch, horizon, n_h]
+    // Optional terminal equalities C_K x + d_K = 0, only read when n_h_K > 0;
+    // n_h_K = 0 and nullptrs when absent.
+    T* C_K = nullptr;  // [n_batch, n_h_K, n_x]
+    T* d_K = nullptr;  // [n_batch, n_h_K]
     // Stage inequalities
     T* M;   // [n_batch, horizon+1, n_c, n_x]
     T* N;   // [n_batch, horizon, n_c, n_u]
@@ -123,10 +128,11 @@ struct IpmProblem {
     T* x;   // [n_batch, horizon+1, n_x]
     T* u;   // [n_batch, horizon, n_u]
     T* mu;  // [n_batch, horizon+1, n_x] dynamics multipliers
-    // Equality multipliers, only with the stage equalities; nullptr otherwise.
-    T* nu = nullptr;  // [n_batch, horizon, n_h]
-    T* ksi;           // [n_batch, horizon+1, n_c] lam_u - lam_l, the signed
-                      // multiplier of AdmmProblem (output only)
+    // Equality multipliers, only with the equalities; nullptr otherwise.
+    T* nu = nullptr;    // [n_batch, horizon, n_h]
+    T* nu_K = nullptr;  // [n_batch, n_h_K]
+    T* ksi;             // [n_batch, horizon+1, n_c] lam_u - lam_l, the signed
+                        // multiplier of AdmmProblem (output only)
     // Multipliers (> 0) and slacks (> 0) of the two sides of each row; 0 and 1
     // on a side with an infinite bound (or masked, see mask_equal_bounds).
     T* lam_l;  // [n_batch, horizon+1, n_c]
@@ -157,12 +163,13 @@ struct IpmProblem {
     RiccatiFactors<T> factors;
 
     // Residuals of the KKT conditions
-    T* res_x;    // [n_batch, horizon+1, n_x] stationarity, state rows
-    T* res_u;    // [n_batch, horizon, n_u] stationarity, control rows
-    T* res_dyn;  // [n_batch, horizon, n_x] A x + B u + b - x_next
-    T* res_eq;   // [n_batch, horizon, n_h] C x + D u + d
-    T* res_lb;   // [n_batch, horizon+1, n_c] M x + N u + n - lb - t_l
-    T* res_ub;   // [n_batch, horizon+1, n_c] M x + N u + n - ub + t_u
+    T* res_x;     // [n_batch, horizon+1, n_x] stationarity, state rows
+    T* res_u;     // [n_batch, horizon, n_u] stationarity, control rows
+    T* res_dyn;   // [n_batch, horizon, n_x] A x + B u + b - x_next
+    T* res_eq;    // [n_batch, horizon, n_h] C x + D u + d
+    T* res_eq_K;  // [n_batch, n_h_K] C_K x + d_K
+    T* res_lb;    // [n_batch, horizon+1, n_c] M x + N u + n - lb - t_l
+    T* res_ub;    // [n_batch, horizon+1, n_c] M x + N u + n - ub + t_u
     // Right-hand sides of the linearized complementarity conditions
     T* comp_l;  // [n_batch, horizon+1, n_c]
     T* comp_u;  // [n_batch, horizon+1, n_c]
@@ -171,6 +178,7 @@ struct IpmProblem {
     T* du;          // [n_batch, horizon, n_u]
     T* dmu;         // [n_batch, horizon+1, n_x]
     T* dnu;         // [n_batch, horizon, n_h]
+    T* dnu_K;       // [n_batch, n_h_K]
     T* dt_l;        // [n_batch, horizon+1, n_c]
     T* dt_u;        // [n_batch, horizon+1, n_c]
     T* dlam_l;      // [n_batch, horizon+1, n_c]
@@ -196,6 +204,7 @@ struct IpmProblem {
         s.n_x = n_x;
         s.n_u = n_u;
         s.n_h = n_h;
+        s.n_h_K = n_h_K;
         s.n_c = n_c;
 
         // Problem
@@ -210,6 +219,8 @@ struct IpmProblem {
         s.C = OffsetPtr(C, i * H * n_h * n_x);
         s.D = OffsetPtr(D, i * H * n_h * n_u);
         s.d = OffsetPtr(d, i * H * n_h);
+        s.C_K = OffsetPtr(C_K, i * n_h_K * n_x);
+        s.d_K = OffsetPtr(d_K, i * n_h_K);
         s.M = M + i * (H + 1) * n_c * n_x;
         s.N = N + i * H * n_c * n_u;
         s.n = n + i * (H + 1) * n_c;
@@ -221,6 +232,7 @@ struct IpmProblem {
         s.u = u + i * H * n_u;
         s.mu = mu + i * (H + 1) * n_x;
         s.nu = OffsetPtr(nu, i * H * n_h);
+        s.nu_K = OffsetPtr(nu_K, i * n_h_K);
         s.ksi = ksi + i * (H + 1) * n_c;
         s.lam_l = lam_l + i * (H + 1) * n_c;
         s.lam_u = lam_u + i * (H + 1) * n_c;
@@ -249,6 +261,7 @@ struct IpmProblem {
         s.res_u = res_u + i * H * n_u;
         s.res_dyn = res_dyn + i * H * n_x;
         s.res_eq = res_eq + i * H * n_h;
+        s.res_eq_K = OffsetPtr(res_eq_K, i * n_h_K);
         s.res_lb = res_lb + i * (H + 1) * n_c;
         s.res_ub = res_ub + i * (H + 1) * n_c;
         s.comp_l = comp_l + i * (H + 1) * n_c;
@@ -257,6 +270,7 @@ struct IpmProblem {
         s.du = du + i * H * n_u;
         s.dmu = dmu + i * (H + 1) * n_x;
         s.dnu = dnu + i * H * n_h;
+        s.dnu_K = OffsetPtr(dnu_K, i * n_h_K);
         s.dt_l = dt_l + i * (H + 1) * n_c;
         s.dt_u = dt_u + i * (H + 1) * n_c;
         s.dlam_l = dlam_l + i * (H + 1) * n_c;
@@ -285,7 +299,7 @@ using IpmProblemItem = IpmProblem<T, false>;
 template <class T, class F>
 void ForEachIpmArray(IpmProblemBatched<T>& p, F&& f) {
     const size_t N = p.n_batch, H = p.horizon, nx = p.n_x, nu = p.n_u,
-                 nh = p.n_h, nc = p.n_c;
+                 nh = p.n_h, nh_K = p.n_h_K, nc = p.n_c;
     // Problem
     f(p.A, N * H * nx * nx);
     f(p.B, N * H * nx * nu);
@@ -298,6 +312,8 @@ void ForEachIpmArray(IpmProblemBatched<T>& p, F&& f) {
     f(p.C, N * H * nh * nx);
     f(p.D, N * H * nh * nu);
     f(p.d, N * H * nh);
+    f(p.C_K, N * nh_K * nx);
+    f(p.d_K, N * nh_K);
     f(p.M, N * (H + 1) * nc * nx);
     f(p.N, N * H * nc * nu);
     f(p.n, N * (H + 1) * nc);
@@ -308,6 +324,7 @@ void ForEachIpmArray(IpmProblemBatched<T>& p, F&& f) {
     f(p.u, N * H * nu);
     f(p.mu, N * (H + 1) * nx);
     f(p.nu, N * H * nh);
+    f(p.nu_K, N * nh_K);
     f(p.ksi, N * (H + 1) * nc);
     f(p.lam_l, N * (H + 1) * nc);
     f(p.lam_u, N * (H + 1) * nc);
@@ -327,12 +344,13 @@ void ForEachIpmArray(IpmProblemBatched<T>& p, F&& f) {
     f(p.rc, N * H * nu);
     f(p.Sc, N * H * nu * nx);
     // Inner LQR
-    ForEachFactorsArray(p.factors, N, H, nx, nu, nh, nh > 0, f);
+    ForEachFactorsArray(p.factors, N, H, nx, nu, nh, nh > 0 || nh_K > 0, f);
     // Newton residuals and step, scratch
     f(p.res_x, N * (H + 1) * nx);
     f(p.res_u, N * H * nu);
     f(p.res_dyn, N * H * nx);
     f(p.res_eq, N * H * nh);
+    f(p.res_eq_K, N * nh_K);
     f(p.res_lb, N * (H + 1) * nc);
     f(p.res_ub, N * (H + 1) * nc);
     f(p.comp_l, N * (H + 1) * nc);
@@ -341,6 +359,7 @@ void ForEachIpmArray(IpmProblemBatched<T>& p, F&& f) {
     f(p.du, N * H * nu);
     f(p.dmu, N * (H + 1) * nx);
     f(p.dnu, N * H * nh);
+    f(p.dnu_K, N * nh_K);
     f(p.dt_l, N * (H + 1) * nc);
     f(p.dt_u, N * (H + 1) * nc);
     f(p.dlam_l, N * (H + 1) * nc);
@@ -366,6 +385,7 @@ BOCQP_HD Riccati<T, is_batched> MakeRiccati(
     r.n_x = prob.n_x;
     r.n_u = prob.n_u;
     r.n_h = prob.n_h;
+    r.n_h_K = prob.n_h_K;
     r.gamma = params.riccati_gamma;
     r.rank_tol = params.riccati_rank_tol;
 
@@ -379,12 +399,15 @@ BOCQP_HD Riccati<T, is_batched> MakeRiccati(
     r.S = prob.Sc;
     r.C = prob.C;
     r.D = prob.D;
+    r.C_K = prob.C_K;
     r.d = prob.res_eq;
+    r.d_K = prob.res_eq_K;
 
     r.x = prob.dx;
     r.u = prob.du;
     r.mu = prob.dmu;
     r.nu = prob.dnu;
+    r.nu_K = prob.dnu_K;
     r.factors = prob.factors;
 
     return r;
@@ -395,12 +418,13 @@ template <class T>
 void Ipm(const IpmParameters<T>&, const IpmProblemBatched<T>&);
 
 // Allocates (zero-initialized) every array of an IpmProblem in host memory; the
-// user then fills the problem fields. n_h > 0 adds the stage equality fields.
-// Throws std::invalid_argument if n_h > n_x + n_u. Release with FreeIpmCpu,
-// once.
+// user then fills the problem fields. n_h > 0 adds the stage equality fields,
+// n_h_K > 0 the terminal ones. Throws std::invalid_argument if n_h > n_x + n_u
+// or n_h_K > n_x. Release with FreeIpmCpu, once.
 template <class T>
 IpmProblemBatched<T> MakeIpmCpu(size_t n_batch, size_t horizon, size_t n_x,
-                                size_t n_u, size_t n_c, size_t n_h = 0);
+                                size_t n_u, size_t n_c, size_t n_h = 0,
+                                size_t n_h_K = 0);
 // Frees the arrays of an object from MakeIpmCpu and sets them to nullptr.
 template <class T>
 void FreeIpmCpu(IpmProblemBatched<T>& p);
@@ -416,7 +440,8 @@ void Ipm(const IpmParameters<T>&, const IpmProblemBatched<T>&,
 // with cudaMemcpy.
 template <class T>
 IpmProblemBatched<T> MakeIpmCuda(size_t n_batch, size_t horizon, size_t n_x,
-                                 size_t n_u, size_t n_c, size_t n_h = 0);
+                                 size_t n_u, size_t n_c, size_t n_h = 0,
+                                 size_t n_h_K = 0);
 template <class T>
 void FreeIpmCuda(IpmProblemBatched<T>& p);
 #endif

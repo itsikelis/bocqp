@@ -4,6 +4,7 @@
 // version of src/cuda/linalg.cuh, with the same names and factor layouts.
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include <Eigen/Dense>
 

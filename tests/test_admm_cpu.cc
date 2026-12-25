@@ -24,8 +24,7 @@ TEST_CASE_TEMPLATE("Admm CPU vs OSQP", T, float, double) {
 
         // Random problem with box bounds (some rows one-sided), solved by Admm
         // and by OSQP.
-        AdmmProblemBatched<T> prob = MakeRandomAdmmCpu<T>(
-            dims.n_batch, H, n_x, n_u, dims.n_h, dims.n_c, /*seed=*/c);
+        AdmmProblemBatched<T> prob = MakeRandomAdmmCpu<T>(dims, /*seed=*/c);
         Admm(TestParameters<T>(), prob);
         // OSQP stops at the same tolerance as Admm, without polishing.
         const OsqpSolution ref =
@@ -49,11 +48,9 @@ TEST_CASE_TEMPLATE("Admm CPU KKT", T, float, double) {
     for (size_t c = 0; c < kCases.size(); ++c) {
         const ProblemDims& dims = kCases[c];
         INFO(dims.ToString());
-        const size_t H = dims.horizon, n_x = dims.n_x, n_u = dims.n_u;
 
         // Random problem with box bounds (some rows one-sided), solved by Admm.
-        AdmmProblemBatched<T> prob = MakeRandomAdmmCpu<T>(
-            dims.n_batch, H, n_x, n_u, dims.n_h, dims.n_c, /*seed=*/c);
+        AdmmProblemBatched<T> prob = MakeRandomAdmmCpu<T>(dims, /*seed=*/c);
         Admm(TestParameters<T>(), prob);
 
         // The KKT conditions only hold at a converged iterate: items that

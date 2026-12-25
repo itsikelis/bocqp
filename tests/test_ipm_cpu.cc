@@ -68,7 +68,8 @@ TEST_CASE_TEMPLATE("Ipm CPU without finite bounds", T, float, double) {
         Ipm(TestIpmParameters<T>(), prob);
 
         // The Riccati recursion directly on the problem.
-        RiccatiBatch<T> lqr = MakeRiccatiCpu<T>(N, H, d.n_x, d.n_u, d.n_h);
+        RiccatiBatch<T> lqr =
+            MakeRiccatiCpu<T>(N, H, d.n_x, d.n_u, d.n_h, d.n_h_K);
         std::copy_n(prob.A, N * H * d.n_x * d.n_x, lqr.A);
         std::copy_n(prob.B, N * H * d.n_x * d.n_u, lqr.B);
         std::copy_n(prob.b, N * H * d.n_x, lqr.b);
@@ -80,6 +81,8 @@ TEST_CASE_TEMPLATE("Ipm CPU without finite bounds", T, float, double) {
         std::copy_n(prob.C, N * H * d.n_h * d.n_x, lqr.C);
         std::copy_n(prob.D, N * H * d.n_h * d.n_u, lqr.D);
         std::copy_n(prob.d, N * H * d.n_h, lqr.d);
+        std::copy_n(prob.C_K, N * d.n_h_K * d.n_x, lqr.C_K);
+        std::copy_n(prob.d_K, N * d.n_h_K, lqr.d_K);
         RiccatiFactorizeBatch(lqr);
         RiccatiSolveBatch(lqr);
 

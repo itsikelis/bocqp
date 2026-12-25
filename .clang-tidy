@@ -1,6 +1,7 @@
 # Google C++ naming rules. Math symbols from docs/solver_math.tex (A, B, Q, Ku,
 # Knu, Pk, Rext, ...) are allowed as an exception for variables, parameters
-# and members: an uppercase letter followed by at most four alphanumerics.
+# and members: an uppercase letter followed by at most four alphanumerics,
+# or the suffix _K of the terminal stage (C_K, d_K, nu_K, n_h_K).
 #
 # Plus the bugprone, performance and google checks, without:
 #   google-readability-braces-around-statements  single-statement bodies
@@ -52,11 +53,11 @@ CheckOptions:
   - { key: readability-identifier-naming.MacroDefinitionCase,        value: UPPER_CASE }
   - { key: readability-identifier-naming.MacroDefinitionIgnoredRegexp, value: '^[A-Z0-9_]+_$' }
   - { key: readability-identifier-naming.VariableCase,               value: lower_case }
-  - { key: readability-identifier-naming.VariableIgnoredRegexp,      value: '^[A-Z][A-Za-z0-9]{0,4}$' }
+  - { key: readability-identifier-naming.VariableIgnoredRegexp,      value: '^([A-Z][A-Za-z0-9]{0,4}|[A-Za-z][a-z_]*_K(_prev)?)$' }
   - { key: readability-identifier-naming.ParameterCase,              value: lower_case }
-  - { key: readability-identifier-naming.ParameterIgnoredRegexp,     value: '^[A-Z][A-Za-z0-9]{0,4}$' }
+  - { key: readability-identifier-naming.ParameterIgnoredRegexp,     value: '^([A-Z][A-Za-z0-9]{0,4}|[A-Za-z][a-z_]*_K(_prev)?)$' }
   - { key: readability-identifier-naming.MemberCase,                 value: lower_case }
-  - { key: readability-identifier-naming.MemberIgnoredRegexp,        value: '^[A-Z][A-Za-z0-9]{0,4}$' }
+  - { key: readability-identifier-naming.MemberIgnoredRegexp,        value: '^([A-Z][A-Za-z0-9]{0,4}|[A-Za-z][a-z_]*_K(_prev)?)$' }
   - { key: readability-identifier-naming.PrivateMemberSuffix,        value: _          }
   - { key: readability-identifier-naming.ProtectedMemberSuffix,      value: _          }
 ...

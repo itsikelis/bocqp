@@ -1,4 +1,4 @@
-// make_ipm_problem(n_batch, horizon, n_x, n_u, n_c, n_h, float32, cuda,
+// make_ipm_problem(n_batch, horizon, n_x, n_u, n_c, n_h, n_h_K, float32, cuda,
 // device): an IpmProblem handle from MakeIpmCpu / MakeIpmCuda.
 // ipm_batch(params, prob, stream): Ipm on the handle's arrays, which nothing
 // reallocates. IpmParameters is bocqp::IpmParameters<double>, converted to
@@ -27,7 +27,7 @@ using Params = IpmParameters<double>;
 template <class T, class F>
 void IpmFields(IpmProblemBatched<T>& p, F&& f) {
     const size_t N = p.n_batch, H = p.horizon, nx = p.n_x, nu = p.n_u,
-                 nh = p.n_h, nc = p.n_c;
+                 nh = p.n_h, nh_K = p.n_h_K, nc = p.n_c;
     // Problem
     f("A", p.A, {N, H, nx, nx});
     f("B", p.B, {N, H, nx, nu});
@@ -40,6 +40,8 @@ void IpmFields(IpmProblemBatched<T>& p, F&& f) {
     f("C", p.C, {N, H, nh, nx});
     f("D", p.D, {N, H, nh, nu});
     f("d", p.d, {N, H, nh});
+    f("C_K", p.C_K, {N, nh_K, nx});
+    f("d_K", p.d_K, {N, nh_K});
     f("M", p.M, {N, H + 1, nc, nx});
     f("N", p.N, {N, H, nc, nu});
     f("n", p.n, {N, H + 1, nc});
@@ -50,6 +52,7 @@ void IpmFields(IpmProblemBatched<T>& p, F&& f) {
     f("u", p.u, {N, H, nu});
     f("mu", p.mu, {N, H + 1, nx});
     f("nu", p.nu, {N, H, nh});
+    f("nu_K", p.nu_K, {N, nh_K});
     f("ksi", p.ksi, {N, H + 1, nc});
     f("lam_l", p.lam_l, {N, H + 1, nc});
     f("lam_u", p.lam_u, {N, H + 1, nc});
@@ -69,12 +72,13 @@ void IpmFields(IpmProblemBatched<T>& p, F&& f) {
     f("rc", p.rc, {N, H, nu});
     f("Sc", p.Sc, {N, H, nu, nx});
     // Inner LQR (see RiccatiFactors)
-    RiccatiFactorsFields(p.factors, N, H, nx, nu, nh, nh > 0, f);
+    RiccatiFactorsFields(p.factors, N, H, nx, nu, nh, nh > 0 || nh_K > 0, f);
     // Newton residuals and step, scratch
     f("res_x", p.res_x, {N, H + 1, nx});
     f("res_u", p.res_u, {N, H, nu});
     f("res_dyn", p.res_dyn, {N, H, nx});
     f("res_eq", p.res_eq, {N, H, nh});
+    f("res_eq_K", p.res_eq_K, {N, nh_K});
     f("res_lb", p.res_lb, {N, H + 1, nc});
     f("res_ub", p.res_ub, {N, H + 1, nc});
     f("comp_l", p.comp_l, {N, H + 1, nc});
@@ -83,6 +87,7 @@ void IpmFields(IpmProblemBatched<T>& p, F&& f) {
     f("du", p.du, {N, H, nu});
     f("dmu", p.dmu, {N, H + 1, nx});
     f("dnu", p.dnu, {N, H, nh});
+    f("dnu_K", p.dnu_K, {N, nh_K});
     f("dt_l", p.dt_l, {N, H + 1, nc});
     f("dt_u", p.dt_u, {N, H + 1, nc});
     f("dlam_l", p.dlam_l, {N, H + 1, nc});
@@ -98,13 +103,14 @@ void IpmFields(IpmProblemBatched<T>& p, F&& f) {
 
 template <class T>
 nb::object Make(size_t n_batch, size_t horizon, size_t n_x, size_t n_u,
-                size_t n_c, size_t n_h, bool cuda, int device) {
+                size_t n_c, size_t n_h, size_t n_h_K, bool cuda, int device) {
     auto fields = [](IpmProblemBatched<T>& p, auto&& f) { IpmFields(p, f); };
     if (cuda) {
 #ifdef BOCQP_HAVE_CUDA
         return MakeHandle<IpmProblemBatched, T>(
             [&] {
-                return MakeIpmCuda<T>(n_batch, horizon, n_x, n_u, n_c, n_h);
+                return MakeIpmCuda<T>(n_batch, horizon, n_x, n_u, n_c, n_h,
+                                      n_h_K);
             },
             &FreeIpmCuda<T>, true, device, fields);
 #else
@@ -112,17 +118,19 @@ nb::object Make(size_t n_batch, size_t horizon, size_t n_x, size_t n_u,
 #endif
     }
     return MakeHandle<IpmProblemBatched, T>(
-        [&] { return MakeIpmCpu<T>(n_batch, horizon, n_x, n_u, n_c, n_h); },
+        [&] {
+            return MakeIpmCpu<T>(n_batch, horizon, n_x, n_u, n_c, n_h, n_h_K);
+        },
         &FreeIpmCpu<T>, false, 0, fields);
 }
 
 nb::object MakeIpmProblemPy(size_t n_batch, size_t horizon, size_t n_x,
-                            size_t n_u, size_t n_c, size_t n_h, bool float32,
-                            bool cuda, int device) {
-    return float32
-               ? Make<float>(n_batch, horizon, n_x, n_u, n_c, n_h, cuda, device)
-               : Make<double>(n_batch, horizon, n_x, n_u, n_c, n_h, cuda,
-                              device);
+                            size_t n_u, size_t n_c, size_t n_h, size_t n_h_K,
+                            bool float32, bool cuda, int device) {
+    return float32 ? Make<float>(n_batch, horizon, n_x, n_u, n_c, n_h, n_h_K,
+                                 cuda, device)
+                   : Make<double>(n_batch, horizon, n_x, n_u, n_c, n_h, n_h_K,
+                                  cuda, device);
 }
 
 void Check(const Params& p) {
@@ -224,7 +232,7 @@ void BindIpm(nb::module_& m) {
         "Batched IPM problem and state (bocqp::IpmProblemBatched), built by "
         "MakeIpmProblem. Every array is a torch tensor attribute viewing the "
         "C++ memory; fill it in place. Arrays with no elements (the equality "
-        "fields when n_h == 0, the rows when n_c == 0) are None.");
+        "fields when n_h (n_h_K) == 0, the rows when n_c == 0) are None.");
     DefCommon(cls);
     DefArrays(cls, [](auto& s, auto&& f) { IpmFields(s, f); });
     cls.def_prop_ro("n_c", [](const IpmHandle& h) {
@@ -233,7 +241,7 @@ void BindIpm(nb::module_& m) {
 
     m.def("make_ipm_problem", &MakeIpmProblemPy, nb::arg("n_batch"),
           nb::arg("horizon"), nb::arg("n_x"), nb::arg("n_u"), nb::arg("n_c"),
-          nb::arg("n_h"), nb::arg("float32"), nb::arg("cuda"),
+          nb::arg("n_h"), nb::arg("n_h_K"), nb::arg("float32"), nb::arg("cuda"),
           nb::arg("device"), "MakeIpmCpu / MakeIpmCuda.");
     m.def("ipm_batch", &IpmPy, nb::arg("params"), nb::arg("prob"),
           nb::arg("stream"), "Ipm.");

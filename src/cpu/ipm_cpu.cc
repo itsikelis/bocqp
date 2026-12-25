@@ -33,6 +33,7 @@ int Initialize(const IpmParameters<T>& params, const IpmProblemItem<T>& prob) {
     if (!primal_dual) {
         std::fill_n(prob.mu, (H + 1) * prob.n_x, T(0));
         std::fill_n(prob.nu, H * prob.n_h, T(0));
+        std::fill_n(prob.nu_K, prob.n_h_K, T(0));
     }
     std::fill_n(prob.x, prob.n_x, T(0));  // x_0 is fixed
 
@@ -106,8 +107,16 @@ IpmResiduals<T> CalculateResiduals(const IpmProblemItem<T>& prob,
             eq.noalias() += ConstMatMap<T>(prob.D + k * sz_hu, n_h, n_u) * uk;
         }
     }
+    const int n_h_K = prob.n_h_K;
+    if (n_h_K > 0) {
+        VecMap<T> eq(prob.res_eq_K, n_h_K);
+        eq = ConstVecMap<T>(prob.d_K, n_h_K);
+        eq.noalias() += ConstMatMap<T>(prob.C_K, n_h_K, n_x) *
+                        ConstVecMap<T>(prob.x + horizon * n_x, n_x);
+    }
     abs_max(&r.eq, prob.res_dyn, horizon * n_x);
     abs_max(&r.eq, prob.res_eq, horizon * n_h);
+    abs_max(&r.eq, prob.res_eq_K, n_h_K);
     abs_max(&r.norm_primal, prob.x, (horizon + 1) * n_x);
     abs_max(&r.norm_primal, prob.u, horizon * n_u);
 
@@ -256,6 +265,7 @@ void TakeStep(const IpmParameters<T>& params, const IpmProblemItem<T>& prob,
     axpy(horizon * prob.n_u, prob.du, prob.u);
     axpy((horizon + 1) * prob.n_x, prob.dmu, prob.mu);
     axpy(horizon * prob.n_h, prob.dnu, prob.nu);
+    axpy(prob.n_h_K, prob.dnu_K, prob.nu_K);
     axpy(n_rows, prob.dlam_l, prob.lam_l);
     axpy(n_rows, prob.dlam_u, prob.lam_u);
     axpy(n_rows, prob.dt_l, prob.t_l);
@@ -382,8 +392,10 @@ void Ipm(const IpmParameters<T>& params, const IpmProblemBatched<T>& prob) {
 
 template <class T>
 IpmProblemBatched<T> MakeIpmCpu(size_t n_batch, size_t horizon, size_t n_x,
-                                size_t n_u, size_t n_c, size_t n_h) {
+                                size_t n_u, size_t n_c, size_t n_h,
+                                size_t n_h_K) {
     if (n_h > n_x + n_u) throw std::invalid_argument("need n_h <= n_x + n_u");
+    if (n_h_K > n_x) throw std::invalid_argument("need n_h_K <= n_x");
     // Value-initialized: every array starts as nullptr, so FreeIpmCpu can
     // clean up after a failed allocation.
     IpmProblemBatched<T> p{};
@@ -392,6 +404,7 @@ IpmProblemBatched<T> MakeIpmCpu(size_t n_batch, size_t horizon, size_t n_x,
     p.n_x = n_x;
     p.n_u = n_u;
     p.n_h = n_h;
+    p.n_h_K = n_h_K;
     p.n_c = n_c;
     try {
         ForEachIpmArray(p, [](auto& ptr, size_t n) {
@@ -414,11 +427,11 @@ void FreeIpmCpu(IpmProblemBatched<T>& p) {
     });
 }
 
-#define BOCQP_INST(T)                                                    \
-    template void Ipm<T>(const IpmParameters<T>&,                        \
-                         const IpmProblemBatched<T>&);                   \
-    template IpmProblemBatched<T> MakeIpmCpu<T>(size_t, size_t, size_t,  \
-                                                size_t, size_t, size_t); \
+#define BOCQP_INST(T)                                            \
+    template void Ipm<T>(const IpmParameters<T>&,                \
+                         const IpmProblemBatched<T>&);           \
+    template IpmProblemBatched<T> MakeIpmCpu<T>(                 \
+        size_t, size_t, size_t, size_t, size_t, size_t, size_t); \
     template void FreeIpmCpu<T>(IpmProblemBatched<T>&);
 BOCQP_INST(float)
 BOCQP_INST(double)

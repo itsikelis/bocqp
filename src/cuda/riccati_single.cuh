@@ -55,7 +55,7 @@ __device__ RiccatiStatus RiccatiFactorizeItem(const RiccatiItem<T>& r) {
     if (!internal::FactorizeTerminal(r, diag))
         return RiccatiStatus::kNotPositiveDefinite;
     for (int k = horizon - 1; k >= 0; --k) {
-        const T* F_next =
+        const T* Fnext =
             s.fac + (k + 1) * sz_nn + (k + 1 < horizon ? n_u * (n_ux + 1) : 0);
         T* N = s.fac + k * sz_nn;
         const T* A = r.A + k * sz_xx;
@@ -67,7 +67,7 @@ __device__ RiccatiStatus RiccatiFactorizeItem(const RiccatiItem<T>& r) {
         // G = F+^T [B A]
         for (int idx = tid; idx < n_x * n_ux; idx += n_threads) {
             const int i = idx / n_ux, c = idx % n_ux;
-            const T* F_i = F_next + i * n_ux + i;
+            const T* F_i = Fnext + i * n_ux + i;
             G[idx] = c < n_u ? la::Dot(n_x - i, F_i, n_ux, B + i * n_u + c, n_u)
                              : la::Dot(n_x - i, F_i, n_ux,
                                        A + i * n_x + c - n_u, n_x);
@@ -123,8 +123,8 @@ __device__ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
 
     int nz_next = 0, m_next = n_h_K;
     for (int k = horizon - 1; k >= 0; --k) {
-        const T* F_next = s.fac + (k + 1) * sz_nn + nz_next * (n_ux + 1);
-        const T* H_next = s.Hc + (k + 1) * sz_xx;
+        const T* Fnext = s.fac + (k + 1) * sz_nn + nz_next * (n_ux + 1);
+        const T* Hnext = s.Hc + (k + 1) * sz_xx;
         T* N = s.fac + k * sz_nn;
         T* L = s.Ld + k * sz_su;
         T* Q12 = s.Qd + k * sz_uu;
@@ -143,7 +143,7 @@ __device__ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
         const int n_rows = m_next + n_h;
         for (int idx = tid; idx < n_rows * n_u; idx += n_threads) {
             const int a = idx / n_u, c = idx % n_u;
-            L[idx] = a < m_next ? la::Dot(n_x, H_next + a * n_x, 1, B + c, n_u)
+            L[idx] = a < m_next ? la::Dot(n_x, Hnext + a * n_x, 1, B + c, n_u)
                                 : D[(a - m_next) * n_u + c];
         }
         const int rho =
@@ -158,7 +158,7 @@ __device__ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
         // Pi^T Cbar, then T Cbar
         for (int idx = tid; idx < n_rows * n_x; idx += n_threads) {
             const int j = perm[idx / n_x], c = idx % n_x;
-            Cb[idx] = j < m_next ? la::Dot(n_x, H_next + j * n_x, 1, A + c, n_x)
+            Cb[idx] = j < m_next ? la::Dot(n_x, Hnext + j * n_x, 1, A + c, n_x)
                                  : C[(j - m_next) * n_x + c];
         }
         __syncthreads();
@@ -196,7 +196,7 @@ __device__ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
         // G = F+^T E
         for (int idx = tid; idx < n_x * n; idx += n_threads) {
             const int i = idx / n;
-            G[idx] = la::Dot(n_x - i, F_next + i * n_ux + i, n_ux, E + idx, n);
+            G[idx] = la::Dot(n_x - i, Fnext + i * n_ux + i, n_ux, E + idx, n);
         }
         __syncthreads();
 
@@ -328,7 +328,7 @@ __device__ RiccatiStatus RiccatiSolveItemEq(const RiccatiItem<T>& r) {
         const T* L = s.Ld + k * sz_su;
         const T* Q12 = s.Qd + k * sz_uu;
         const T* Ky = s.Ky + k * sz_xu;
-        const T* H_next = s.Hc + (k + 1) * sz_xx;
+        const T* Hnext = s.Hc + (k + 1) * sz_xx;
         const T* N = s.fac + k * sz_nn;
         const T* A = r.A + k * sz_xx;
         const T* B = r.B + k * sz_xu;
@@ -341,7 +341,7 @@ __device__ RiccatiStatus RiccatiSolveItemEq(const RiccatiItem<T>& r) {
         // [dt; h] = T dbar
         for (int i = tid; i < n_rows; i += n_threads) {
             const int j = perm[i];
-            v[i] = j < m_next ? la::Dot(n_x, H_next + j * n_x, 1, b, 1) +
+            v[i] = j < m_next ? la::Dot(n_x, Hnext + j * n_x, 1, b, 1) +
                                     s.h[(k + 1) * n_x + j]
                               : r.d[k * n_h + j - m_next];
             scale = Max(scale, T(fabs(v[i])));
@@ -400,7 +400,7 @@ __device__ RiccatiStatus RiccatiSolveItemEq(const RiccatiItem<T>& r) {
         const T* L = s.Ld + k * sz_su;
         const T* Q12 = s.Qd + k * sz_uu;
         const T* Ky = s.Ky + k * sz_xu;
-        const T* H_next = s.Hc + (k + 1) * sz_xx;
+        const T* Hnext = s.Hc + (k + 1) * sz_xx;
         const T* N = s.fac + k * sz_nn;
         const T* A = r.A + k * sz_xx;
         const T* B = r.B + k * sz_xu;
@@ -451,7 +451,7 @@ __device__ RiccatiStatus RiccatiSolveItemEq(const RiccatiItem<T>& r) {
         }
         __syncthreads();
         for (int a = tid; a < n_x; a += n_threads)
-            mu_next[a] += la::Dot(m_next, H_next + a, n_x, eta, 1);
+            mu_next[a] += la::Dot(m_next, Hnext + a, n_x, eta, 1);
         __syncthreads();
     }
     for (int a = tid; a < n_h_K; a += n_threads) r.nu_K[a] = eta[a];

@@ -50,8 +50,9 @@ std::vector<std::pair<void*, size_t>> Arrays(IpmProblemBatched<T>& prob) {
 // work), and back.
 template <class T>
 void SolveOnCuda(const IpmParameters<T>& params, IpmProblemBatched<T>& host) {
-    IpmProblemBatched<T> device = MakeIpmCuda<T>(
-        host.n_batch, host.horizon, host.n_x, host.n_u, host.n_c, host.n_h);
+    IpmProblemBatched<T> device =
+        MakeIpmCuda<T>(host.n_batch, host.horizon, host.n_x, host.n_u, host.n_c,
+                       host.n_h, host.n_h_K);
     const auto from = Arrays(host), to = Arrays(device);
     for (size_t a = 0; a < from.size(); ++a)
         if (from[a].second > 0)

@@ -113,6 +113,7 @@ __device__ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     Relax(a, horizon * n_u, prob.u, prob.u_prev);
     Relax(a, (horizon + 1) * n_x, prob.mu, prob.mu_prev);
     Relax(a, horizon * n_h, prob.nu, prob.nu_prev);
+    Relax(a, static_cast<int>(prob.n_h_K), prob.nu_K, prob.nu_K_prev);
 
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
         const T zhat = a * w[idx] + (T(1) - a) * prob.z_prev[idx];
@@ -201,6 +202,9 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
         prob_i.mu_prev[idx] = prob_i.mu[idx];
     for (int idx = threadIdx.x; idx < horizon * n_h; idx += blockDim.x)
         prob_i.nu_prev[idx] = prob_i.nu[idx];
+    for (int idx = threadIdx.x; idx < static_cast<int>(prob_i.n_h_K);
+         idx += blockDim.x)
+        prob_i.nu_K_prev[idx] = prob_i.nu_K[idx];
 
     // Initialize rho. rho_bar lives in prob_i; <= 0 on entry means "use
     // params.rho_init". One thread writes it, all read it after the barrier.
@@ -330,8 +334,10 @@ void Admm(const AdmmParameters<T>& params, const AdmmProblemBatched<T>& prob,
 
 template <class T>
 AdmmProblemBatched<T> MakeAdmmCuda(size_t n_batch, size_t horizon, size_t n_x,
-                                   size_t n_u, size_t n_c, size_t n_h) {
+                                   size_t n_u, size_t n_c, size_t n_h,
+                                   size_t n_h_K) {
     if (n_h > n_x + n_u) throw std::invalid_argument("need n_h <= n_x + n_u");
+    if (n_h_K > n_x) throw std::invalid_argument("need n_h_K <= n_x");
     // Value-initialized: every array starts as nullptr, so FreeAdmmCuda can
     // clean up after a failed allocation.
     AdmmProblemBatched<T> p{};
@@ -340,6 +346,7 @@ AdmmProblemBatched<T> MakeAdmmCuda(size_t n_batch, size_t horizon, size_t n_x,
     p.n_x = n_x;
     p.n_u = n_u;
     p.n_h = n_h;
+    p.n_h_K = n_h_K;
     p.n_c = n_c;
     try {
         ForEachAdmmArray(p, [](auto& ptr, size_t n) {
@@ -366,11 +373,11 @@ void FreeAdmmCuda(AdmmProblemBatched<T>& p) {
     });
 }
 
-#define BOCQP_INST(T)                                                       \
-    template void Admm<T>(const AdmmParameters<T>&,                         \
-                          const AdmmProblemBatched<T>&, cudaStream_t);      \
-    template AdmmProblemBatched<T> MakeAdmmCuda<T>(size_t, size_t, size_t,  \
-                                                   size_t, size_t, size_t); \
+#define BOCQP_INST(T)                                                  \
+    template void Admm<T>(const AdmmParameters<T>&,                    \
+                          const AdmmProblemBatched<T>&, cudaStream_t); \
+    template AdmmProblemBatched<T> MakeAdmmCuda<T>(                    \
+        size_t, size_t, size_t, size_t, size_t, size_t, size_t);       \
     template void FreeAdmmCuda<T>(AdmmProblemBatched<T>&);
 BOCQP_INST(float)
 BOCQP_INST(double)

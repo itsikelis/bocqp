@@ -234,10 +234,10 @@ inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
             }
         }
         if (dims.n_h_K > 0) {
-            double* dK = &p.d_K[i * dims.n_h_K];
-            MatVec(&p.C_K[i * dims.n_h_K * nx], dims.n_h_K, nx, &x[H * nx], dK,
-                   false);
-            for (size_t j = 0; j < dims.n_h_K; ++j) dK[j] = -dK[j];
+            double* d_end = &p.d_K[i * dims.n_h_K];
+            MatVec(&p.C_K[i * dims.n_h_K * nx], dims.n_h_K, nx, &x[H * nx],
+                   d_end, false);
+            for (size_t j = 0; j < dims.n_h_K; ++j) d_end[j] = -d_end[j];
         }
         for (size_t k = 0; k <= H && nc > 0; ++k) {
             const size_t ik = i * (H + 1) + k;
@@ -277,6 +277,8 @@ void ForEachProblemArray(const Problem& prob, const RandomData& data, F&& f) {
     f(prob.C, data.C);
     f(prob.D, data.D);
     f(prob.d, data.d);
+    f(prob.C_K, data.C_K);
+    f(prob.d_K, data.d_K);
     f(prob.M, data.M);
     f(prob.N, data.N);
     f(prob.n, data.n);
@@ -291,13 +293,11 @@ void ForEachProblemArray(const Problem& prob, const RandomData& data, F&& f) {
 // the same problem up to rounding). The solver state is a cold start. Release
 // with FreeAdmmCpu.
 template <class T>
-AdmmProblemBatched<T> MakeRandomAdmmCpu(size_t n_batch, size_t horizon,
-                                        size_t n_x, size_t n_u, size_t n_h,
-                                        size_t n_c, uint64_t seed = 0) {
-    const internal::RandomData data =
-        internal::RandomBatch({n_batch, horizon, n_x, n_u, n_h, n_c}, seed);
-    AdmmProblemBatched<T> prob =
-        MakeAdmmCpu<T>(n_batch, horizon, n_x, n_u, n_c, n_h);
+AdmmProblemBatched<T> MakeRandomAdmmCpu(const ProblemDims& d,
+                                        uint64_t seed = 0) {
+    const internal::RandomData data = internal::RandomBatch(d, seed);
+    AdmmProblemBatched<T> prob = MakeAdmmCpu<T>(d.n_batch, d.horizon, d.n_x,
+                                                d.n_u, d.n_c, d.n_h, d.n_h_K);
     internal::ForEachProblemArray(prob, data,
                                   [](T* dst, const std::vector<double>& src) {
                                       std::copy(src.begin(), src.end(), dst);
@@ -308,13 +308,10 @@ AdmmProblemBatched<T> MakeRandomAdmmCpu(size_t n_batch, size_t horizon,
 // As MakeRandomAdmmCpu, for the IPM: the same seed gives the same batch.
 // Release with FreeIpmCpu.
 template <class T>
-IpmProblemBatched<T> MakeRandomIpmCpu(size_t n_batch, size_t horizon,
-                                      size_t n_x, size_t n_u, size_t n_h,
-                                      size_t n_c, uint64_t seed = 0) {
-    const internal::RandomData data =
-        internal::RandomBatch({n_batch, horizon, n_x, n_u, n_h, n_c}, seed);
-    IpmProblemBatched<T> prob =
-        MakeIpmCpu<T>(n_batch, horizon, n_x, n_u, n_c, n_h);
+IpmProblemBatched<T> MakeRandomIpmCpu(const ProblemDims& d, uint64_t seed = 0) {
+    const internal::RandomData data = internal::RandomBatch(d, seed);
+    IpmProblemBatched<T> prob = MakeIpmCpu<T>(d.n_batch, d.horizon, d.n_x,
+                                              d.n_u, d.n_c, d.n_h, d.n_h_K);
     internal::ForEachProblemArray(prob, data,
                                   [](T* dst, const std::vector<double>& src) {
                                       std::copy(src.begin(), src.end(), dst);
@@ -327,13 +324,11 @@ IpmProblemBatched<T> MakeRandomIpmCpu(size_t n_batch, size_t horizon,
 // As MakeRandomAdmmCpu, in device memory: the same seed gives the same batch.
 // Release with FreeAdmmCuda.
 template <class T>
-AdmmProblemBatched<T> MakeRandomAdmmCuda(size_t n_batch, size_t horizon,
-                                         size_t n_x, size_t n_u, size_t n_h,
-                                         size_t n_c, uint64_t seed = 0) {
-    const internal::RandomData data =
-        internal::RandomBatch({n_batch, horizon, n_x, n_u, n_h, n_c}, seed);
-    AdmmProblemBatched<T> prob =
-        MakeAdmmCuda<T>(n_batch, horizon, n_x, n_u, n_c, n_h);
+AdmmProblemBatched<T> MakeRandomAdmmCuda(const ProblemDims& d,
+                                         uint64_t seed = 0) {
+    const internal::RandomData data = internal::RandomBatch(d, seed);
+    AdmmProblemBatched<T> prob = MakeAdmmCuda<T>(d.n_batch, d.horizon, d.n_x,
+                                                 d.n_u, d.n_c, d.n_h, d.n_h_K);
     internal::ForEachProblemArray(
         prob, data, [](T* dst, const std::vector<double>& src) {
             if (src.empty()) return;
@@ -351,13 +346,11 @@ AdmmProblemBatched<T> MakeRandomAdmmCuda(size_t n_batch, size_t horizon,
 // As MakeRandomAdmmCuda, for the IPM: the same seed gives the same batch.
 // Release with FreeIpmCuda.
 template <class T>
-IpmProblemBatched<T> MakeRandomIpmCuda(size_t n_batch, size_t horizon,
-                                       size_t n_x, size_t n_u, size_t n_h,
-                                       size_t n_c, uint64_t seed = 0) {
-    const internal::RandomData data =
-        internal::RandomBatch({n_batch, horizon, n_x, n_u, n_h, n_c}, seed);
-    IpmProblemBatched<T> prob =
-        MakeIpmCuda<T>(n_batch, horizon, n_x, n_u, n_c, n_h);
+IpmProblemBatched<T> MakeRandomIpmCuda(const ProblemDims& d,
+                                       uint64_t seed = 0) {
+    const internal::RandomData data = internal::RandomBatch(d, seed);
+    IpmProblemBatched<T> prob = MakeIpmCuda<T>(d.n_batch, d.horizon, d.n_x,
+                                               d.n_u, d.n_c, d.n_h, d.n_h_K);
     internal::ForEachProblemArray(
         prob, data, [](T* dst, const std::vector<double>& src) {
             if (src.empty()) return;

@@ -222,6 +222,9 @@ void DefCommon(nb::class_<Handle<S>>& cls) {
         .def_prop_ro(
             "n_h",
             [](const H& h) { return h.Visit([](auto& s) { return s.n_h; }); })
+        .def_prop_ro(
+            "n_h_K",
+            [](const H& h) { return h.Visit([](auto& s) { return s.n_h_K; }); })
         .def_prop_ro("is_cuda", [](const H& h) { return h.IsCuda(); })
         .def_prop_ro("device_index",
                      [](const H& h) { return h.IsCuda() ? h.Device() : -1; })

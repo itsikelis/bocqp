@@ -23,7 +23,7 @@ using RiccatiHandle = Handle<RiccatiBatch>;
 template <class T, class F>
 void RiccatiFields(RiccatiBatch<T>& r, F&& f) {
     const size_t N = r.n_batch, H = r.horizon, nx = r.n_x, nu = r.n_u,
-                 nh = r.n_h, nhK = r.n_h_K;
+                 nh = r.n_h, nh_K = r.n_h_K;
     // Problem
     f("A", r.A, {N, H, nx, nx});
     f("B", r.B, {N, H, nx, nu});
@@ -36,17 +36,17 @@ void RiccatiFields(RiccatiBatch<T>& r, F&& f) {
     f("C", r.C, {N, H, nh, nx});
     f("D", r.D, {N, H, nh, nu});
     f("d", r.d, {N, H, nh});
-    f("C_K", r.C_K, {N, nhK, nx});
-    f("d_K", r.d_K, {N, nhK});
+    f("C_K", r.C_K, {N, nh_K, nx});
+    f("d_K", r.d_K, {N, nh_K});
     // Solution
     f("x", r.x, {N, H + 1, nx});
     f("u", r.u, {N, H, nu});
     f("mu", r.mu, {N, H + 1, nx});
     f("nu", r.nu, {N, H, nh});
-    f("nu_K", r.nu_K, {N, nhK});
+    f("nu_K", r.nu_K, {N, nh_K});
     f("status", r.status, {N});
     // Factors
-    RiccatiFactorsFields(r.factors, N, H, nx, nu, nh, nh > 0 || nhK > 0, f);
+    RiccatiFactorsFields(r.factors, N, H, nx, nu, nh, nh > 0 || nh_K > 0, f);
 }
 
 template <class T>

@@ -22,7 +22,7 @@ constexpr int32_t kIpmSolved = static_cast<int32_t>(IpmStatus::kSolved);
 template <class T>
 IpmProblemBatched<T> MakeCase(size_t c) {
     const ProblemDims& d = kCases[c];
-    return MakeRandomIpmCpu<T>(d.n_batch, d.horizon, d.n_x, d.n_u, d.n_h, d.n_c,
+    return MakeRandomIpmCpu<T>(d,
                                /*seed=*/c);
 }
 

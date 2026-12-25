@@ -6,7 +6,7 @@
 //              + q_k^T x_k + r_k^T u_k  (terminal: Q_H, q_H)
 //   s.t. x_0 = 0
 //        A_k x_k + B_k u_k - x_{k+1} = -b_k
-//        C_k x_k + D_k u_k = -d_k
+//        C_k x_k + D_k u_k = -d_k,  C_K x_H = -d_K
 //        lb_k - n_k <= M_k x_k + N_k u_k <= ub_k - n_k  (terminal: M_H)
 #ifndef TESTS_SOLVE_OSQP_H_
 #define TESTS_SOLVE_OSQP_H_
@@ -85,9 +85,10 @@ template <class T, template <class, bool> class Problem>
 OsqpSolution SolveOsqp(const Problem<T, true>& prob, double eps = 1e-9,
                        bool polishing = true) {
     const size_t H = prob.horizon, nx = prob.n_x, nu = prob.n_u, nh = prob.n_h,
-                 nc = prob.n_c, nxu = nx + nu;
-    const size_t n = H * nxu + nx;                          // variables
-    const size_t m = (H + 1) * nx + H * nh + (H + 1) * nc;  // constraints
+                 nc = prob.n_c, nxu = nx + nu, nh_K = prob.n_h_K;
+    const size_t n = H * nxu + nx;  // variables
+    const size_t m =
+        (H + 1) * nx + H * nh + nh_K + (H + 1) * nc;  // constraints
     auto col_x = [&](size_t k) { return k * nxu; };
     auto col_u = [&](size_t k) { return k * nxu + nx; };
 
@@ -154,6 +155,10 @@ OsqpSolution SolveOsqp(const Problem<T, true>& prob, double eps = 1e-9,
                     -static_cast<double>(p.d[k * nh + j]);
             row += nh;
         }
+        A.AddBlock(row, col_x(H), p.C_K, nh_K, nx);
+        for (size_t j = 0; j < nh_K; ++j)
+            lo[row + j] = up[row + j] = -static_cast<double>(p.d_K[j]);
+        row += nh_K;
         for (size_t k = 0; k <= H && nc > 0; ++k) {
             A.AddBlock(row, col_x(k), p.M + k * nc * nx, nc, nx);
             if (k < H) A.AddBlock(row, col_u(k), p.N + k * nc * nu, nc, nu);

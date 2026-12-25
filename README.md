@@ -4,8 +4,9 @@ Batched solvers for optimal control QPs (linear dynamics, quadratic cost),
 on the CPU (OpenMP over the batch) and on NVIDIA GPUs (one thread block per
 batch item), in `float` or `double`:
 
-- **Riccati / LQR** (`include/bocqp/riccati.h`): the Riccati recursion for the
-  LQR, optionally with stage equality constraints `C x + D u + d = 0`.
+- **Riccati / LQR** (`include/bocqp/riccati.h`): a square-root Riccati
+  recursion for the LQR, optionally with equality constraints on the stages
+  (`C x + D u + d = 0`, also on the state alone) and on the terminal state.
 - **ADMM** (`include/bocqp/admm.h`): an OSQP-style ADMM for the LQR with stage
   inequalities `lb <= M x + N u + n <= ub`, which solves the inner LQR with
   the Riccati recursion at each iteration.
@@ -20,11 +21,12 @@ min  sum_{k<H} 1/2 x_k^T Q_k x_k + u_k^T S_k x_k + 1/2 u_k^T R_k u_k + q_k^T x_k
      + 1/2 x_H^T Q_H x_H + q_H^T x_H
 s.t. x_0 = 0,  x_{k+1} = A_k x_k + B_k u_k + b_k
      C_k x_k + D_k u_k + d_k = 0                    (optional, n_h rows)
+     C_K x_H + d_K = 0                              (optional, n_h_K rows)
      lb_k <= M_k x_k + N_k u_k + n_k <= ub_k        (ADMM, IPM; n_c rows; terminal stage: M only)
 ```
 
 The ADMM and the IPM return the primal solution `x`, `u` together with the
-multipliers `mu` (dynamics), `nu` (equalities) and `ksi` (inequalities), plus
+multipliers `mu` (dynamics), `nu`, `nu_K` (equalities) and `ksi` (inequalities), plus
 per-item status, iteration count and residuals. The algorithms are derived in
 `docs/solver_math.tex`.
 
@@ -62,7 +64,7 @@ nothing:
 #include "bocqp/admm.h"
 
 bocqp::AdmmProblemBatched<double> prob =
-    bocqp::MakeAdmmCpu<double>(n_batch, horizon, n_x, n_u, n_c /*, n_h */);
+    bocqp::MakeAdmmCpu<double>(n_batch, horizon, n_x, n_u, n_c /*, n_h, n_h_K */);
 // Fill prob.A, prob.B, prob.b, prob.Q, ..., prob.lb, prob.ub.
 
 bocqp::AdmmParameters<double> params{};  // tolerances, rho strategy, ...
@@ -72,10 +74,17 @@ bocqp::FreeAdmmCpu(prob);
 
 On the GPU, `MakeAdmmCuda` allocates device memory (filled with `cudaMemcpy`)
 and `bocqp::Admm(params, prob, stream)` runs asynchronously on `stream`. The
-zeros left by the factory are a cold start; `x`, `u`, `mu`, `nu`, `ksi`, `z`
-and `rho_bar` are read on entry, so the previous solution warm-starts the next
+zeros left by the factory are a cold start; `x`, `u`, `mu`, `nu`, `nu_K`,
+`ksi`, `z` and `rho_bar` are read on entry, so the previous solution warm-starts the next
 solve. The Riccati solver follows the same pattern (`MakeRiccatiCpu`,
-`RiccatiBackwardBatch`, `RiccatiForwardBatch`).
+`RiccatiFactorizeBatch`, `RiccatiSolveBatch`). The factorization only reads the
+matrices, so it can be followed by any number of solves with other vectors.
+
+The recursion needs a cost that is positive semidefinite in `(x, u)`, positive
+definite in the controls the equalities leave free, and linearly independent
+equalities. `Riccati::status` tells per item what went wrong, if anything; the
+ADMM and the IPM report `kFailed`. As `x_0 = 0` is fixed, equalities on the state
+alone at `k = 0` can only hold with `d_0 = 0`.
 
 The IPM has the same problem fields and is used alike (`MakeIpmCpu`,
 `IpmParameters`, `Ipm`, `FreeIpmCpu`, and the `Cuda` variants). It needs far
@@ -84,7 +93,7 @@ fewer iterations than the ADMM, each of them more expensive. Two differences:
 - It starts cold unless `IpmParameters::warm_start` asks for `kPrimal` or
   `kPrimalDual`.
 - Inequality rows with `lb == ub` are not solved reliably, above all in
-  `float`: write them as equalities `C x + D u + d = 0`. If that is not
+  `float`: write them as equalities (`C`, `D`, `d` or `C_K`, `d_K`). If that is not
   possible, `IpmParameters::mask_equal_bounds` solves nearly all such problems
   in `double`, but only about half of them in `float`.
 

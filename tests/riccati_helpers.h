@@ -86,13 +86,13 @@ double RiccatiKktError(const RiccatiItem<T>& r) {
     using internal::AddMatTVec;
     using internal::AddMatVec;
     const size_t H = r.horizon, nx = r.n_x, nu = r.n_u, nh = r.n_h,
-                 nhK = r.n_h_K;
+                 nh_K = r.n_h_K;
     double primal = 0.0, primal_scale = 1.0, dual = 0.0, dual_scale = 1.0;
     for (size_t j = 0; j < (H + 1) * nx; ++j) AbsMax(&primal_scale, r.x[j]);
     for (size_t j = 0; j < H * nu; ++j) AbsMax(&primal_scale, r.u[j]);
     for (size_t j = 0; j < (H + 1) * nx; ++j) AbsMax(&dual_scale, r.mu[j]);
     for (size_t j = 0; j < H * nh; ++j) AbsMax(&dual_scale, r.nu[j]);
-    for (size_t j = 0; j < nhK; ++j) AbsMax(&dual_scale, r.nu_K[j]);
+    for (size_t j = 0; j < nh_K; ++j) AbsMax(&dual_scale, r.nu_K[j]);
 
     for (size_t j = 0; j < nx; ++j) AbsMax(&primal, r.x[j]);  // x_0 = 0
     for (size_t k = 0; k <= H; ++k) {
@@ -101,10 +101,10 @@ double RiccatiKktError(const RiccatiItem<T>& r) {
         AddMatVec(r.Q + k * nx * nx, nx, nx, x, gx.data());
         for (size_t j = 0; j < nx; ++j) gx[j] -= mu[j];
         if (k == H) {
-            AddMatTVec(r.C_K, nhK, nx, r.nu_K, gx.data());
+            AddMatTVec(r.C_K, nh_K, nx, r.nu_K, gx.data());
             for (double g : gx) AbsMax(&dual, g);
-            std::vector<double> e(r.d_K, r.d_K + nhK);
-            AddMatVec(r.C_K, nhK, nx, x, e.data());
+            std::vector<double> e(r.d_K, r.d_K + nh_K);
+            AddMatVec(r.C_K, nh_K, nx, x, e.data());
             for (double v : e) AbsMax(&primal, v);
             break;
         }

@@ -96,10 +96,10 @@ __device__ void ConstraintEval(const Problem<T, false>& prob, const T* x,
 //   x rows (k >= 1): Q x + S^T u + q - mu_k + A^T mu_{k+1} + M^T ksi (+ C^T
 //   nu) u rows:          (R + gamma I) u + S x + r + B^T mu_{k+1} + N^T ksi (+
 //   D^T nu)
-// (no S, A, C terms at the terminal stage; x_0 is fixed so its rows are left
-// out of the norms). The rows are also written to res_x [horizon+1, n_x]
-// (including those of x_0) and res_u [horizon, n_u] when these are given (both
-// or neither).
+// (no S, A, C terms but C_K^T nu_K at the terminal stage; x_0 is fixed so its
+// rows are left out of the norms). The rows are also written to res_x
+// [horizon+1, n_x] (including those of x_0) and res_u [horizon, n_u] when these
+// are given (both or neither).
 template <class T, template <class, bool> class Problem>
 __device__ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob,
                                                  T gamma, T* res_x = nullptr,
@@ -139,7 +139,10 @@ __device__ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob,
             ay = -mu[k * n_x + a];
             for (int j = 0; j < n_c; ++j)
                 ay += prob.M[k * sz_cx + j * n_x + a] * ksi[k * n_c + j];
-            if (!last) {
+            if (last) {
+                for (int j = 0; j < static_cast<int>(prob.n_h_K); ++j)
+                    ay += prob.C_K[j * n_x + a] * prob.nu_K[j];
+            } else {
                 for (int j = 0; j < n_u; ++j)
                     hx += prob.S[k * sz_ux + j * n_x + a] * u[k * n_u + j];
                 for (int j = 0; j < n_x; ++j)

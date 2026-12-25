@@ -59,8 +59,7 @@ TEST_CASE_TEMPLATE("Admm CUDA vs OSQP", T, float, double) {
         const size_t N = dims.n_batch, H = dims.horizon, n_x = dims.n_x,
                      n_u = dims.n_u;
 
-        AdmmProblemBatched<T> prob = MakeRandomAdmmCuda<T>(
-            N, H, n_x, n_u, dims.n_h, dims.n_c, /*seed=*/c);
+        AdmmProblemBatched<T> prob = MakeRandomAdmmCuda<T>(dims, /*seed=*/c);
         Admm(TestParameters<T>(), prob, /*stream=*/nullptr);
         CudaCheck(cudaDeviceSynchronize(), "Admm");
         const std::vector<T> x = Download(prob.x, N * (H + 1) * n_x),
@@ -69,8 +68,7 @@ TEST_CASE_TEMPLATE("Admm CUDA vs OSQP", T, float, double) {
         FreeAdmmCuda(prob);
 
         // Same seed: the host copy of the batch the GPU solved.
-        AdmmProblemBatched<T> host = MakeRandomAdmmCpu<T>(
-            N, H, n_x, n_u, dims.n_h, dims.n_c, /*seed=*/c);
+        AdmmProblemBatched<T> host = MakeRandomAdmmCpu<T>(dims, /*seed=*/c);
         // OSQP stops at the same tolerance as Admm, without polishing.
         const OsqpSolution ref =
             SolveOsqp(host, Tolerance<T>::kSolver, /*polishing=*/false);
@@ -101,17 +99,16 @@ TEST_CASE_TEMPLATE("Admm CUDA KKT", T, float, double) {
         const size_t N = dims.n_batch, H = dims.horizon, n_x = dims.n_x,
                      n_u = dims.n_u, n_h = dims.n_h, n_c = dims.n_c;
 
-        AdmmProblemBatched<T> prob =
-            MakeRandomAdmmCuda<T>(N, H, n_x, n_u, n_h, n_c, /*seed=*/c);
+        AdmmProblemBatched<T> prob = MakeRandomAdmmCuda<T>(dims, /*seed=*/c);
         Admm(TestParameters<T>(), prob, /*stream=*/nullptr);
         CudaCheck(cudaDeviceSynchronize(), "Admm");
 
-        AdmmProblemBatched<T> host =
-            MakeRandomAdmmCpu<T>(N, H, n_x, n_u, n_h, n_c, /*seed=*/c);
+        AdmmProblemBatched<T> host = MakeRandomAdmmCpu<T>(dims, /*seed=*/c);
         CopyToHost(host.x, prob.x, N * (H + 1) * n_x);
         CopyToHost(host.u, prob.u, N * H * n_u);
         CopyToHost(host.mu, prob.mu, N * (H + 1) * n_x);
         CopyToHost(host.nu, prob.nu, N * H * n_h);
+        CopyToHost(host.nu_K, prob.nu_K, N * dims.n_h_K);
         CopyToHost(host.ksi, prob.ksi, N * (H + 1) * n_c);
         CopyToHost(host.status, prob.status, N);
         FreeAdmmCuda(prob);

@@ -138,6 +138,10 @@ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob, T gamma,
         ay = -ConstVecMap<T>(mu + k * n_x, n_x);
         ay.noalias() +=
             ConstMatMap<T>(prob.M + k * sz_cx, n_c, n_x).transpose() * ksik;
+        if (last)
+            ay.noalias() +=
+                ConstMatMap<T>(prob.C_K, prob.n_h_K, n_x).transpose() *
+                ConstVecMap<T>(prob.nu_K, prob.n_h_K);
         if (!last) {
             hx.noalias() +=
                 ConstMatMap<T>(prob.S + k * sz_ux, n_u, n_x).transpose() *

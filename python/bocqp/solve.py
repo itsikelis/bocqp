@@ -75,18 +75,20 @@ def MakeAdmmProblem(  # noqa: N802
     n_u: int,
     n_c: int,
     n_h: int = 0,
+    n_h_K: int = 0,  # noqa: N803
     *,
     dtype: torch.dtype = torch.float64,
     device: torch.device | str = "cpu",
 ) -> _bocqp.AdmmProblem:
     """Allocates a zero-initialized batched ADMM problem (MakeAdmmCpu / Cuda).
 
-    The zeros are a cold start: x, u, mu, nu, ksi and z are read on entry
+    n_h > 0 adds the stage equalities, n_h_K > 0 the terminal ones (see
+    MakeRiccati). The zeros are a cold start: x, u, mu, nu, nu_K, ksi and z are read on entry
     as the warm start, and rho_bar <= 0 means "start from params.rho_init".
     """
     f32, cuda, index = _target(dtype, device)
     return _bocqp.make_admm_problem(
-        n_batch, horizon, n_x, n_u, n_c, n_h, f32, cuda, index
+        n_batch, horizon, n_x, n_u, n_c, n_h, n_h_K, f32, cuda, index
     )
 
 
@@ -97,6 +99,7 @@ def MakeIpmProblem(  # noqa: N802
     n_u: int,
     n_c: int,
     n_h: int = 0,
+    n_h_K: int = 0,  # noqa: N803
     *,
     dtype: torch.dtype = torch.float64,
     device: torch.device | str = "cpu",
@@ -108,7 +111,7 @@ def MakeIpmProblem(  # noqa: N802
     """
     f32, cuda, index = _target(dtype, device)
     return _bocqp.make_ipm_problem(
-        n_batch, horizon, n_x, n_u, n_c, n_h, f32, cuda, index
+        n_batch, horizon, n_x, n_u, n_c, n_h, n_h_K, f32, cuda, index
     )
 
 

@@ -101,7 +101,7 @@ RiccatiStatus RiccatiFactorizeItem(const RiccatiItem<T>& r) {
         return RiccatiStatus::kNotPositiveDefinite;
     int nz_next = 0;
     for (int k = horizon - 1; k >= 0; --k) {
-        const T* F_next =
+        const T* Fnext =
             s.fac + (k + 1) * sz_nn + static_cast<size_t>(nz_next) * (n_ux + 1);
         T* fac = s.fac + k * sz_nn;
         MatMap<T> N(fac, n_ux, n_ux);
@@ -112,7 +112,7 @@ RiccatiStatus RiccatiFactorizeItem(const RiccatiItem<T>& r) {
         ConstMatMap<T> A(r.A + k * sz_xx, n_x, n_x),
             B(r.B + k * sz_xu, n_x, n_u);
         for (int l = 0; l < n_x; ++l) {
-            const T* fl = F_next + static_cast<ptrdiff_t>(l) * n_ux;
+            const T* fl = Fnext + static_cast<ptrdiff_t>(l) * n_ux;
             for (int i = 0; i <= l; ++i) {
                 Gm.row(i).head(n_u) += fl[i] * B.row(l);
                 Gm.row(i).tail(n_x) += fl[i] * A.row(l);
@@ -161,7 +161,7 @@ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
 
     int nz_next = 0;
     for (int k = horizon - 1; k >= 0; --k) {
-        const T* F_next =
+        const T* Fnext =
             s.fac + (k + 1) * sz_nn + static_cast<size_t>(nz_next) * (n_ux + 1);
         T* fac = s.fac + k * sz_nn;
         T* ld = s.Ld + k * sz_su;
@@ -173,9 +173,9 @@ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
 
         // 1. Split the stacked constraints.
         const int m_next = s.m[k + 1], n_rows = m_next + n_h;
-        ConstMatMap<T> H_next(s.Hc + (k + 1) * sz_xx, m_next, n_x);
+        ConstMatMap<T> Hnext(s.Hc + (k + 1) * sz_xx, m_next, n_x);
         MatMap<T> L(ld, n_rows, n_u);
-        L.topRows(m_next).noalias() = H_next * B;
+        L.topRows(m_next).noalias() = Hnext * B;
         L.bottomRows(n_h) = ConstMatMap<T>(r.D + k * sz_hu, n_h, n_u);
         const int rho = la::PivotedQr(ld, n_rows, n_u, rank_tol, qd, perm, vec);
         const int m = n_rows - rho, nz = n_u - rho, n = nz + n_x;
@@ -187,7 +187,7 @@ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
         MatMap<T> C(Cb, n_rows, n_x);  // Pi^T Cbar, then T Cbar
         for (int i = 0; i < n_rows; ++i) {
             if (perm[i] < m_next)
-                C.row(i).noalias() = H_next.row(perm[i]) * A;
+                C.row(i).noalias() = Hnext.row(perm[i]) * A;
             else
                 C.row(i) = ConstVecMap<T>(
                     r.C + k * sz_hx +
@@ -213,7 +213,7 @@ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
         Em.leftCols(nz).noalias() = B * Z;
         Em.rightCols(n_x) = A;
         Em.rightCols(n_x).noalias() += B * Ky;
-        internal::MulFactorT(F_next, n_x, n_ux, E, n, G);
+        internal::MulFactorT(Fnext, n_x, n_ux, E, n, G);
         // RV = [(R + gamma I) Z, S + (R + gamma I) Ky]
         RVm.leftCols(nz).noalias() = R * Z;
         RVm.leftCols(nz) += r.gamma * Z;
@@ -327,7 +327,7 @@ RiccatiStatus RiccatiSolveItemEq(const RiccatiItem<T>& r) {
         ConstMatMap<T> L(s.Ld + k * sz_su, n_rows, n_u),
             Q12(s.Qd + k * sz_uu, n_u, n_u), Ky(s.Ky + k * sz_xu, n_u, n_x),
             B(r.B + k * sz_xu, n_x, n_u),
-            H_next(s.Hc + (k + 1) * sz_xx, m_next, n_x);
+            Hnext(s.Hc + (k + 1) * sz_xx, m_next, n_x);
         ConstBlockMap<T> N(s.fac + k * sz_nn, nz + n_x, nz + n_x,
                            Eigen::OuterStride<>(n_ux));
         ConstVecMap<T> b(r.b + k * n_x, n_x);
@@ -336,7 +336,7 @@ RiccatiStatus RiccatiSolveItemEq(const RiccatiItem<T>& r) {
         VecMap<T> db(v, n_rows);
         for (int i = 0; i < n_rows; ++i) {
             const int j = perm[i];
-            db[i] = j < m_next ? H_next.row(j).dot(b) + s.h[(k + 1) * n_x + j]
+            db[i] = j < m_next ? Hnext.row(j).dot(b) + s.h[(k + 1) * n_x + j]
                                : r.d[k * n_h + j - m_next];
             scale = Max(scale, std::abs(db[i]));
         }
@@ -345,11 +345,12 @@ RiccatiStatus RiccatiSolveItemEq(const RiccatiItem<T>& r) {
             .template triangularView<Eigen::Lower>()
             .solveInPlace(dt);
         db.tail(m).noalias() -= L.bottomLeftCorner(m, rho) * dt;
-        if (k > 0)
+        if (k > 0) {
             VecMap<T>(s.h + k * n_x, m) = db.tail(m);
-        else
+        } else {
             for (int i = rho; i < n_rows; ++i)
                 h0 = std::max(h0, NanToInf(std::abs(db[i])));
+        }
 
         VecMap<T> uy(s.uy + k * n_u, n_u), l(s.l + k * n_u, nz),
             p(s.p + k * n_x, n_x);

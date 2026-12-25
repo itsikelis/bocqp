@@ -76,6 +76,7 @@ __device__ int Initialize(const IpmParameters<T>& params,
     if (params.warm_start != IpmWarmStart::kPrimalDual) {
         Fill(prob.mu, (horizon + 1) * n_x, T(0));
         Fill(prob.nu, horizon * static_cast<int>(prob.n_h), T(0));
+        Fill(prob.nu_K, static_cast<int>(prob.n_h_K), T(0));
     }
     __syncthreads();
 
@@ -131,6 +132,13 @@ __device__ IpmResiduals<T> CalculateResiduals(const IpmProblemItem<T>& prob,
         for (int j = 0; j < n_x; ++j) s += c[j] * prob.x[k * n_x + j];
         for (int j = 0; j < n_u; ++j) s += d[j] * prob.u[k * n_u + j];
         prob.res_eq[idx] = s;
+        eq = Max(eq, NanToInf(T(fabs(s))));
+    }
+    for (int idx = threadIdx.x; idx < static_cast<int>(prob.n_h_K);
+         idx += blockDim.x) {
+        const T s = prob.d_K[idx] + la::Dot(n_x, prob.C_K + idx * n_x, 1,
+                                            prob.x + horizon * n_x, 1);
+        prob.res_eq_K[idx] = s;
         eq = Max(eq, NanToInf(T(fabs(s))));
     }
     T norm_primal = ThreadAbsMax(T(0), prob.x, (horizon + 1) * n_x);
@@ -294,6 +302,7 @@ __device__ void TakeStep(const IpmParameters<T>& params,
     Axpy(alpha, prob.du, prob.u, horizon * n_u);
     Axpy(alpha, prob.dmu, prob.mu, (horizon + 1) * n_x);
     Axpy(alpha, prob.dnu, prob.nu, horizon * n_h);
+    Axpy(alpha, prob.dnu_K, prob.nu_K, static_cast<int>(prob.n_h_K));
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
         if (prob.sides[idx] & kLowerSide) {
             prob.lam_l[idx] =
@@ -443,8 +452,10 @@ void Ipm(const IpmParameters<T>& params, const IpmProblemBatched<T>& prob,
 
 template <class T>
 IpmProblemBatched<T> MakeIpmCuda(size_t n_batch, size_t horizon, size_t n_x,
-                                 size_t n_u, size_t n_c, size_t n_h) {
+                                 size_t n_u, size_t n_c, size_t n_h,
+                                 size_t n_h_K) {
     if (n_h > n_x + n_u) throw std::invalid_argument("need n_h <= n_x + n_u");
+    if (n_h_K > n_x) throw std::invalid_argument("need n_h_K <= n_x");
     // Value-initialized: every array starts as nullptr, so FreeIpmCuda can
     // clean up after a failed allocation.
     IpmProblemBatched<T> p{};
@@ -453,6 +464,7 @@ IpmProblemBatched<T> MakeIpmCuda(size_t n_batch, size_t horizon, size_t n_x,
     p.n_x = n_x;
     p.n_u = n_u;
     p.n_h = n_h;
+    p.n_h_K = n_h_K;
     p.n_c = n_c;
     try {
         ForEachIpmArray(p, [](auto& ptr, size_t n) {
@@ -482,8 +494,8 @@ void FreeIpmCuda(IpmProblemBatched<T>& p) {
 #define BOCQP_INST(T)                                                          \
     template void Ipm<T>(const IpmParameters<T>&, const IpmProblemBatched<T>&, \
                          cudaStream_t);                                        \
-    template IpmProblemBatched<T> MakeIpmCuda<T>(size_t, size_t, size_t,       \
-                                                 size_t, size_t, size_t);      \
+    template IpmProblemBatched<T> MakeIpmCuda<T>(                              \
+        size_t, size_t, size_t, size_t, size_t, size_t, size_t);               \
     template void FreeIpmCuda<T>(IpmProblemBatched<T>&);
 BOCQP_INST(float)
 BOCQP_INST(double)

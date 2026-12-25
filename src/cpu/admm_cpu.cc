@@ -105,6 +105,7 @@ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     Relax(a, horizon * prob.n_u, prob.u, prob.u_prev);
     Relax(a, (horizon + 1) * prob.n_x, prob.mu, prob.mu_prev);
     Relax(a, horizon * prob.n_h, prob.nu, prob.nu_prev);
+    Relax(a, prob.n_h_K, prob.nu_K, prob.nu_K_prev);
 
     for (int idx = 0; idx < n_rows; ++idx) {
         const T zhat = a * w[idx] + (T(1) - a) * prob.z_prev[idx];
@@ -188,7 +189,8 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
             std::copy_n(prob_i.x, (H + 1) * n_x, prob_i.x_prev);
             std::copy_n(prob_i.u, H * n_u, prob_i.u_prev);
             std::copy_n(prob_i.mu, (H + 1) * n_x, prob_i.mu_prev);
-            if (n_h > 0) std::copy_n(prob_i.nu, H * n_h, prob_i.nu_prev);
+            std::copy_n(prob_i.nu, H * n_h, prob_i.nu_prev);
+            std::copy_n(prob_i.nu_K, prob_i.n_h_K, prob_i.nu_K_prev);
 
             // Initialize rho. rho_bar lives in prob_i; <= 0 on entry means
             // "use params.rho_init".
@@ -301,8 +303,10 @@ void Admm(const AdmmParameters<T>& params, const AdmmProblemBatched<T>& prob) {
 
 template <class T>
 AdmmProblemBatched<T> MakeAdmmCpu(size_t n_batch, size_t horizon, size_t n_x,
-                                  size_t n_u, size_t n_c, size_t n_h) {
+                                  size_t n_u, size_t n_c, size_t n_h,
+                                  size_t n_h_K) {
     if (n_h > n_x + n_u) throw std::invalid_argument("need n_h <= n_x + n_u");
+    if (n_h_K > n_x) throw std::invalid_argument("need n_h_K <= n_x");
     // Value-initialized: every array starts as nullptr, so FreeAdmmCpu can
     // clean up after a failed allocation.
     AdmmProblemBatched<T> p{};
@@ -311,6 +315,7 @@ AdmmProblemBatched<T> MakeAdmmCpu(size_t n_batch, size_t horizon, size_t n_x,
     p.n_x = n_x;
     p.n_u = n_u;
     p.n_h = n_h;
+    p.n_h_K = n_h_K;
     p.n_c = n_c;
     try {
         ForEachAdmmArray(p, [](auto& ptr, size_t n) {
@@ -333,11 +338,11 @@ void FreeAdmmCpu(AdmmProblemBatched<T>& p) {
     });
 }
 
-#define BOCQP_INST(T)                                                      \
-    template void Admm<T>(const AdmmParameters<T>&,                        \
-                          const AdmmProblemBatched<T>&);                   \
-    template AdmmProblemBatched<T> MakeAdmmCpu<T>(size_t, size_t, size_t,  \
-                                                  size_t, size_t, size_t); \
+#define BOCQP_INST(T)                                            \
+    template void Admm<T>(const AdmmParameters<T>&,              \
+                          const AdmmProblemBatched<T>&);         \
+    template AdmmProblemBatched<T> MakeAdmmCpu<T>(               \
+        size_t, size_t, size_t, size_t, size_t, size_t, size_t); \
     template void FreeAdmmCpu<T>(AdmmProblemBatched<T>&);
 BOCQP_INST(float)
 BOCQP_INST(double)
