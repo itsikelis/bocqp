@@ -4,6 +4,16 @@
 // functions: every thread of the block owning the item calls them with
 // identical arguments. The functions take a single-item view, r.Item(i). See
 // src/cpu/riccati_single.h for the method and the notation.
+//
+// A barrier costs as much as a small matrix-vector product, so the solve is
+// arranged differently from the CPU one: the factorization also stores P, the
+// feedback K and the closed-loop matrix Acl = A + B K, which leaves one barrier
+// per stage in each recursion,
+//   h_k = v2 - W v1  with v = Pi^T [H+ b + h+; d],
+//   p_k = c_k + Acl^T (p+ + P+ e),
+//   x+  = Acl x + B l + b,
+//   [eta+; nu] = Pi [g - W^T eta; eta],
+// and everything else runs over all stages at once.
 #include "bocqp/riccati.h"
 #include "common/math_util.h"
 #include "common/riccati_util.h"
@@ -13,18 +23,6 @@ namespace bocqp {
 namespace cuda {
 
 namespace internal {
-
-// out = F F^T v + c, with F [n, n] lower triangular; tmp [n] is scratch.
-template <class T>
-__device__ void ApplyCostToGo(const T* F, int n, int ld, const T* v, const T* c,
-                              T* tmp, T* out) {
-    for (int i = threadIdx.x; i < n; i += blockDim.x)
-        tmp[i] = la::Dot(n - i, F + i * ld + i, ld, v + i, 1);
-    __syncthreads();
-    for (int i = threadIdx.x; i < n; i += blockDim.x)
-        out[i] = c[i] + la::Dot(i + 1, F + i * ld, 1, tmp, 1);
-    __syncthreads();
-}
 
 // F_K in the last slot of factors.fac.
 template <class T>
@@ -36,6 +34,120 @@ __device__ bool FactorizeTerminal(const RiccatiItem<T>& r, T* diag) {
         F[idx / n_x * n_ux + idx % n_x] = Q[idx];
     __syncthreads();
     return la::SemiCholFactor(F, n_x, n_ux, 0, diag);
+}
+
+// P_k = F_k F_k^T for k = 1..horizon (P_0 is not needed, x_0 = 0).
+template <class T>
+__device__ void StoreCostToGo(const RiccatiItem<T>& r) {
+    const RiccatiFactors<T>& s = r.factors;
+    const int n_x = r.n_x, n_u = r.n_u, n_ux = n_u + n_x, horizon = r.horizon;
+    const int sz = n_x * n_x;
+    for (int idx = threadIdx.x; idx < horizon * sz; idx += blockDim.x) {
+        const int k = idx / sz + 1, i = idx % sz / n_x, j = idx % n_x;
+        const int nz = k == horizon ? 0 : n_u - (r.HasEq() ? s.rho[k] : 0);
+        const T* F =
+            s.fac + (static_cast<size_t>(k) * n_ux * n_ux + nz * (n_ux + 1));
+        s.P[static_cast<size_t>(k) * sz + i * n_x + j] =
+            la::Dot((i < j ? i : j) + 1, F + i * n_ux, 1, F + j * n_ux, 1);
+    }
+    __syncthreads();
+}
+
+// out = P v + c for the stages 1..horizon, where the arrays v, c and out start;
+// c may be null.
+template <class T>
+__device__ void ApplyCostToGo(const RiccatiItem<T>& r, const T* v, const T* c,
+                              T* out) {
+    const RiccatiFactors<T>& s = r.factors;
+    const int n_x = r.n_x, horizon = r.horizon;
+    for (int idx = threadIdx.x; idx < horizon * n_x; idx += blockDim.x) {
+        const int k = idx / n_x, a = idx % n_x;
+        out[idx] =
+            (c ? c[idx] : T(0)) +
+            la::Dot(n_x, s.P + ((static_cast<size_t>(k) + 1) * n_x + a) * n_x,
+                    1, v + k * n_x, 1);
+    }
+    __syncthreads();
+}
+
+// x <- L^{-1} x (forward), then L^{-T} x (backward), by the calling thread
+// alone.
+template <bool forward, bool backward, class T>
+__device__ void Trsv(const T* L, int n, int ld, T* x) {
+    if (forward) {
+        for (int i = 0; i < n; ++i)
+            x[i] = (x[i] - la::Dot(i, L + i * ld, 1, x, 1)) / L[i * ld + i];
+    }
+    if (backward) {
+        for (int i = n - 1; i >= 0; --i)
+            x[i] = (x[i] - la::Dot(n - i - 1, L + (i + 1) * ld + i, ld,
+                                   x + i + 1, 1)) /
+                   L[i * ld + i];
+    }
+}
+
+// The feedback K of u = K x + l and Acl = A + B K. Kb = -Lam^-T L^T goes to the
+// free block above F in fac. It is K without equalities; with them, K = Ky + Z
+// Kb replaces Ky, and W = L2 L1^-1 replaces L2.
+template <class T>
+__device__ void StoreClosedLoop(const RiccatiItem<T>& r) {
+    const RiccatiFactors<T>& s = r.factors;
+    const int tid = threadIdx.x, n_threads = blockDim.x;
+    const int n_x = r.n_x, n_u = r.n_u, n_ux = n_u + n_x, horizon = r.horizon;
+    const int n_s = n_x + r.n_h;
+    const bool eq = r.HasEq();
+    for (int idx = tid; idx < horizon * n_x; idx += n_threads) {
+        const int k = idx / n_x, c = idx % n_x, nz = n_u - (eq ? s.rho[k] : 0);
+        T* N = s.fac + static_cast<size_t>(k) * n_ux * n_ux;
+        const T* l = N + (nz + c) * n_ux;
+        T* x = N + nz + c;
+        for (int i = nz - 1; i >= 0; --i)
+            x[i * n_ux] = (-l[i] - la::Dot(nz - i - 1, N + (i + 1) * n_ux + i,
+                                           n_ux, x + (i + 1) * n_ux, n_ux)) /
+                          N[i * n_ux + i];
+    }
+    if (eq) {
+        for (int idx = tid; idx < horizon * n_s; idx += n_threads) {
+            const int k = idx / n_s, i = idx % n_s, rho = s.rho[k];
+            if (i < rho || i >= s.m[k + 1] + r.n_h) continue;
+            const T* L = s.Ld + static_cast<size_t>(k) * n_s * n_u;
+            T* w = s.Ld + (static_cast<size_t>(k) * n_s + i) * n_u;
+            for (int j = rho - 1; j >= 0; --j)
+                w[j] = (w[j] - la::Dot(rho - j - 1, w + j + 1, 1,
+                                       L + (j + 1) * n_u + j, n_u)) /
+                       L[j * n_u + j];
+        }
+        __syncthreads();
+        const int sz = n_u * n_x;
+        for (int idx = tid; idx < horizon * sz; idx += n_threads) {
+            const int k = idx / sz, a = idx % sz / n_x, c = idx % n_x;
+            const int rho = s.rho[k], nz = n_u - rho;
+            s.Ky[idx] += la::Dot(
+                nz, s.Qd + (static_cast<size_t>(k) * n_u + a) * n_u + rho, 1,
+                s.fac + static_cast<size_t>(k) * n_ux * n_ux + nz + c, n_ux);
+        }
+    }
+    __syncthreads();
+    const int sz = n_x * n_x;
+    for (int idx = tid; idx < horizon * sz; idx += n_threads) {
+        const int k = idx / sz, a = idx % sz / n_x, c = idx % n_x;
+        const T* K =
+            eq ? s.Ky + static_cast<size_t>(k) * n_u * n_x + c
+               : s.fac + static_cast<size_t>(k) * n_ux * n_ux + n_u + c;
+        s.Acl[idx] =
+            r.A[idx] + la::Dot(n_u,
+                               r.B + (static_cast<size_t>(k) * n_x + a) * n_u,
+                               1, K, eq ? n_x : n_ux);
+    }
+    __syncthreads();
+}
+
+// sum_i a[i inc] (x[i] + y[i]), by the calling thread alone.
+template <class T>
+__device__ T DotSum(int n, const T* a, int inc, const T* x, const T* y) {
+    T s = T(0);
+    for (int i = 0; i < n; ++i) s += a[i * inc] * (x[i] + y[i]);
+    return s;
 }
 
 }  // namespace internal
@@ -90,6 +202,8 @@ __device__ RiccatiStatus RiccatiFactorizeItem(const RiccatiItem<T>& r) {
         if (!la::SemiCholFactor(N, n_ux, n_ux, n_u, diag))
             return RiccatiStatus::kNotPositiveDefinite;
     }
+    internal::StoreCostToGo(r);
+    internal::StoreClosedLoop(r);
     return RiccatiStatus::kSuccess;
 }
 
@@ -162,7 +276,7 @@ __device__ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
                                  : C[(j - m_next) * n_x + c];
         }
         __syncthreads();
-        la::TrsmLower<false>(L, rho, n_u, Cb, n_x, n_x);
+        la::TrsmLower(L, rho, n_u, Cb, n_x, n_x);
         // H_0 is not needed.
         for (int idx = tid; k > 0 && idx < m * n_x; idx += n_threads) {
             const int a = rho + idx / n_x, c = idx % n_x;
@@ -222,6 +336,8 @@ __device__ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
         nz_next = nz;
         m_next = m;
     }
+    internal::StoreCostToGo(r);
+    internal::StoreClosedLoop(r);
     return RiccatiStatus::kSuccess;
 }
 
@@ -229,68 +345,61 @@ template <class T>
 __device__ RiccatiStatus RiccatiSolveItem(const RiccatiItem<T>& r) {
     const RiccatiFactors<T>& s = r.factors;
     const int tid = threadIdx.x, n_threads = blockDim.x;
-    const int horizon = r.horizon, n_x = r.n_x, n_u = r.n_u, n_ux = n_u + n_x;
+    const int H = r.horizon, n_x = r.n_x, n_u = r.n_u, n_ux = n_u + n_x;
     const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
                  sz_xu = static_cast<size_t>(n_x) * n_u,
                  sz_nn = static_cast<size_t>(n_ux) * n_ux;
-    const int f_offset = n_u * (n_ux + 1);  // of F within its slot, k < horizon
-    T* tmp = s.work;
-    T* w = s.work + n_x;
-
-    // Backward pass on the vectors.
-    for (int a = tid; a < n_x; a += n_threads)
-        s.p[horizon * n_x + a] = r.q[horizon * n_x + a];
-    __syncthreads();
-    for (int k = horizon - 1; k >= 0; --k) {
-        const T* A = r.A + k * sz_xx;
-        const T* B = r.B + k * sz_xu;
-        const T* N = s.fac + k * sz_nn;
-        T* l = s.l + k * n_u;
-        internal::ApplyCostToGo(
-            s.fac + (k + 1) * sz_nn + (k + 1 < horizon ? f_offset : 0), n_x,
-            n_ux, r.b + k * n_x, s.p + (k + 1) * n_x, tmp, w);
-        for (int a = tid; a < n_u; a += n_threads)
-            l[a] = r.r[k * n_u + a] + la::Dot(n_x, B + a, n_u, w, 1);
-        __syncthreads();
-        la::TrsmLower<false>(N, n_u, n_ux, l, 1, 1);
+    // Backward pass: the terms known upfront, Pb = P+ b and p = q + K^T r, then
+    // the recursion.
+    for (int idx = tid; idx < (H + 1) * n_x; idx += n_threads) {
+        const int k = idx / n_x, a = idx % n_x;
+        s.p[idx] = r.q[idx] + (k < H ? la::Dot(n_u, s.fac + k * sz_nn + n_u + a,
+                                               n_ux, r.r + k * n_u, 1)
+                                     : T(0));
+    }
+    internal::ApplyCostToGo<T>(r, r.b, nullptr, s.Pb);
+    for (int k = H - 1; k >= 0; --k) {
         for (int a = tid; a < n_x; a += n_threads)
-            s.p[k * n_x + a] = r.q[k * n_x + a] +
-                               la::Dot(n_x, A + a, n_x, w, 1) -
-                               la::Dot(n_u, N + (n_u + a) * n_ux, 1, l, 1);
+            s.p[k * n_x + a] +=
+                internal::DotSum(n_x, s.Acl + k * sz_xx + a, n_x,
+                                 s.p + (k + 1) * n_x, s.Pb + k * n_x);
         __syncthreads();
     }
-
-    // Forward pass.
-    for (int a = tid; a < n_x; a += n_threads) r.x[a] = T(0);
+    // Feedforward l = -(Lam Lam^T)^-1 (r + B^T (p+ + P+ b))
+    for (int idx = tid; idx < H * n_u; idx += n_threads) {
+        const int k = idx / n_u, a = idx % n_u;
+        s.l[idx] =
+            -r.r[idx] - internal::DotSum(n_x, r.B + k * sz_xu + a, n_u,
+                                         s.p + (k + 1) * n_x, s.Pb + k * n_x);
+    }
     __syncthreads();
-    for (int k = 0; k < horizon; ++k) {
-        const T* N = s.fac + k * sz_nn;
-        const T* x = r.x + k * n_x;
-        T* u = r.u + k * n_u;
-        for (int a = tid; a < n_u; a += n_threads)
-            u[a] = -s.l[k * n_u + a] -
-                   la::Dot(n_x, N + n_u * n_ux + a, n_ux, x, 1);
-        __syncthreads();
-        la::TrsmLower<true>(N, n_u, n_ux, u, 1, 1);
+    for (int k = tid; k < H; k += n_threads)
+        internal::Trsv<true, true>(s.fac + k * sz_nn, n_u, n_ux, s.l + k * n_u);
+    __syncthreads();
+    // Forward pass
+    for (int idx = tid; idx < H * n_x; idx += n_threads) {
+        const int k = idx / n_x;
+        r.x[n_x + idx] =
+            r.b[idx] + la::Dot(n_u, r.B + static_cast<size_t>(idx) * n_u, 1,
+                               s.l + k * n_u, 1);
+    }
+    for (int a = tid; a < n_x; a += n_threads) {
+        r.x[a] = T(0);
+        r.mu[a] = s.p[a];
+    }
+    __syncthreads();
+    for (int k = 0; k < H; ++k) {
         for (int a = tid; a < n_x; a += n_threads)
-            r.x[(k + 1) * n_x + a] =
-                r.b[k * n_x + a] +
-                la::Dot(n_x, r.A + k * sz_xx + a * n_x, 1, x, 1) +
-                la::Dot(n_u, r.B + k * sz_xu + a * n_u, 1, u, 1);
+            r.x[(k + 1) * n_x + a] +=
+                la::Dot(n_x, s.Acl + k * sz_xx + a * n_x, 1, r.x + k * n_x, 1);
         __syncthreads();
     }
-
-    // mu_k = F F^T x_k + p_k, one thread per stage.
-    for (int k = tid; k <= horizon; k += n_threads) {
-        const T* F = s.fac + k * sz_nn + (k < horizon ? f_offset : 0);
-        const T* x = r.x + k * n_x;
-        T* mu = r.mu + k * n_x;
-        for (int i = 0; i < n_x; ++i)
-            mu[i] = la::Dot(n_x - i, F + i * n_ux + i, n_ux, x + i, 1);
-        for (int i = n_x - 1; i >= 0; --i)
-            mu[i] = s.p[k * n_x + i] + la::Dot(i + 1, F + i * n_ux, 1, mu, 1);
+    for (int idx = tid; idx < H * n_u; idx += n_threads) {
+        const int k = idx / n_u, a = idx % n_u;
+        r.u[idx] = s.l[idx] + la::Dot(n_x, s.fac + k * sz_nn + a * n_ux + n_u,
+                                      1, r.x + k * n_x, 1);
     }
-    __syncthreads();
+    internal::ApplyCostToGo(r, r.x + n_x, s.p + n_x, r.mu + n_x);
     return RiccatiStatus::kSuccess;
 }
 
@@ -298,163 +407,191 @@ template <class T>
 __device__ RiccatiStatus RiccatiSolveItemEq(const RiccatiItem<T>& r) {
     const RiccatiFactors<T>& s = r.factors;
     const int tid = threadIdx.x, n_threads = blockDim.x;
-    const int horizon = r.horizon, n_x = r.n_x, n_u = r.n_u, n_ux = n_u + n_x;
-    const int n_h = r.n_h, n_h_K = r.n_h_K, n_s = n_x + n_h;
+    const int H = r.horizon, n_x = r.n_x, n_u = r.n_u, n_ux = n_u + n_x;
+    const int n_h = r.n_h, n_s = n_x + n_h;
     const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
                  sz_xu = static_cast<size_t>(n_x) * n_u,
                  sz_uu = static_cast<size_t>(n_u) * n_u,
                  sz_su = static_cast<size_t>(n_s) * n_u,
                  sz_nn = static_cast<size_t>(n_ux) * n_ux;
-    // Scratch
-    T* tmp = s.work;
-    T* w = tmp + n_x;
-    T* e = w + n_x;
-    T* rr = e + n_x;   // [n_u]
-    T* v = rr + n_u;   // [n_s]
-    T* eta = v + n_s;  // [n_s]
+    T scale = T(0), h0 = T(0);
 
-    // Backward pass on the vectors.
-    for (int a = tid; a < n_x; a += n_threads)
-        s.p[horizon * n_x + a] = r.q[horizon * n_x + a];
-    for (int a = tid; a < n_h_K; a += n_threads)
-        s.h[horizon * n_x + a] = r.d_K[a];
+    // Constraint-to-go vectors h; vs = Pi^T dbar, then dt in its first rows.
+    for (int idx = tid; idx < H * n_s; idx += n_threads) {
+        const int k = idx / n_s, i = idx % n_s, m_next = s.m[k + 1];
+        if (i >= m_next + n_h) continue;
+        const int j = s.perm[idx];
+        s.vs[idx] = j < m_next ? la::Dot(n_x, s.Hc + (k + 1) * sz_xx + j * n_x,
+                                         1, r.b + k * n_x, 1)
+                               : r.d[k * n_h + j - m_next];
+    }
+    for (int a = tid; a < static_cast<int>(r.n_h_K); a += n_threads)
+        s.h[H * n_x + a] = r.d_K[a];
     __syncthreads();
-    T scale = T(0), h0 = T(0);  // of this thread's share
-    int nz_next = 0;
-    for (int k = horizon - 1; k >= 0; --k) {
-        const int m_next = s.m[k + 1], n_rows = m_next + n_h, rho = s.rho[k],
-                  m = s.m[k], nz = n_u - rho;
+    for (int k = H - 1; k >= 0; --k) {
+        const int rho = s.rho[k], m = s.m[k], m_next = s.m[k + 1];
         const int* perm = s.perm + static_cast<size_t>(k) * n_s;
-        const T* L = s.Ld + k * sz_su;
-        const T* Q12 = s.Qd + k * sz_uu;
-        const T* Ky = s.Ky + k * sz_xu;
-        const T* Hnext = s.Hc + (k + 1) * sz_xx;
-        const T* N = s.fac + k * sz_nn;
-        const T* A = r.A + k * sz_xx;
-        const T* B = r.B + k * sz_xu;
-        const T* R = r.R + k * sz_uu;
-        const T* S = r.S + k * sz_xu;
-        const T* b = r.b + k * n_x;
-        T* uy = s.uy + k * n_u;
-        T* l = s.l + k * n_u;
-
-        // [dt; h] = T dbar
-        for (int i = tid; i < n_rows; i += n_threads) {
-            const int j = perm[i];
-            v[i] = j < m_next ? la::Dot(n_x, Hnext + j * n_x, 1, b, 1) +
-                                    s.h[(k + 1) * n_x + j]
-                              : r.d[k * n_h + j - m_next];
-            scale = Max(scale, T(fabs(v[i])));
-        }
-        __syncthreads();
-        la::TrsmLower<false>(L, rho, n_u, v, 1, 1);
+        const T* h_next = s.h + (k + 1) * n_x;
+        const T* v = s.vs + k * n_s;
         for (int i = tid; i < m; i += n_threads) {
-            const T h = v[rho + i] - la::Dot(rho, L + (rho + i) * n_u, 1, v, 1);
+            const T* W = s.Ld + k * sz_su + (rho + i) * n_u;
+            T h = v[rho + i];
+            if (perm[rho + i] < m_next) h += h_next[perm[rho + i]];
+            for (int a = 0; a < rho; ++a)
+                h -=
+                    W[a] * (v[a] + (perm[a] < m_next ? h_next[perm[a]] : T(0)));
             if (k > 0)
                 s.h[k * n_x + i] = h;
             else
                 h0 = Max(h0, NanToInf(T(fabs(h))));
         }
-        for (int a = tid; a < n_u; a += n_threads)
-            uy[a] = -la::Dot(rho, Q12 + a * n_u, 1, v, 1);
         __syncthreads();
-
-        // Residual gradients at u = uy, x = 0.
-        for (int a = tid; a < n_x; a += n_threads)
-            e[a] = b[a] + la::Dot(n_u, B + a * n_u, 1, uy, 1);
-        __syncthreads();
-        internal::ApplyCostToGo(s.fac + (k + 1) * sz_nn + nz_next * (n_ux + 1),
-                                n_x, n_ux, e, s.p + (k + 1) * n_x, tmp, w);
-        for (int a = tid; a < n_u; a += n_threads)
-            rr[a] = r.r[k * n_u + a] + r.gamma * uy[a] +
-                    la::Dot(n_u, R + a * n_u, 1, uy, 1) +
-                    la::Dot(n_x, B + a, n_u, w, 1);
-        __syncthreads();
-        for (int a = tid; a < nz; a += n_threads)
-            l[a] = la::Dot(n_u, Q12 + rho + a, n_u, rr, 1);
-        __syncthreads();
-        la::TrsmLower<false>(N, nz, n_ux, l, 1, 1);
-        for (int a = tid; a < n_x; a += n_threads)
-            s.p[k * n_x + a] = r.q[k * n_x + a] +
-                               la::Dot(n_u, S + a, n_x, uy, 1) +
-                               la::Dot(n_x, A + a, n_x, w, 1) +
-                               la::Dot(n_u, Ky + a, n_x, rr, 1) -
-                               la::Dot(nz, N + (nz + a) * n_ux, 1, l, 1);
-        __syncthreads();
-        nz_next = nz;
     }
+    for (int idx = tid; idx < H * n_s; idx += n_threads) {
+        const int k = idx / n_s, i = idx % n_s, m_next = s.m[k + 1];
+        if (i >= m_next + n_h) continue;
+        const int j = s.perm[idx];
+        if (j < m_next) s.vs[idx] += s.h[(k + 1) * n_x + j];
+        scale = Max(scale, T(fabs(s.vs[idx])));
+    }
+    __syncthreads();
     const bool feasible = IsFeasible(la::BlockMax(h0), la::BlockMax(scale));
+    for (int k = tid; k < H; k += n_threads)
+        internal::Trsv<true, false>(s.Ld + k * sz_su, s.rho[k], n_u,
+                                    s.vs + k * n_s);
+    __syncthreads();
+    for (int idx = tid; idx < H * n_u; idx += n_threads) {
+        const int k = idx / n_u;
+        s.uy[idx] = -la::Dot(s.rho[k], s.Qd + static_cast<size_t>(idx) * n_u, 1,
+                             s.vs + k * n_s, 1);
+    }
+    __syncthreads();
+
+    // Cost-to-go vectors; x_{k+1} holds b + B uy until the forward pass.
+    for (int idx = tid; idx < H * n_x; idx += n_threads)
+        r.x[n_x + idx] =
+            r.b[idx] + la::Dot(n_u, r.B + static_cast<size_t>(idx) * n_u, 1,
+                               s.uy + idx / n_x * n_u, 1);
+    for (int idx = tid; idx < H * n_u; idx += n_threads)
+        s.l[idx] = r.r[idx] + r.gamma * s.uy[idx] +
+                   la::Dot(n_u, r.R + static_cast<size_t>(idx) * n_u, 1,
+                           s.uy + idx / n_u * n_u, 1);
+    __syncthreads();
+    for (int idx = tid; idx < (H + 1) * n_x; idx += n_threads) {
+        const int k = idx / n_x, a = idx % n_x;
+        T v = r.q[idx];
+        if (k < H)
+            v += la::Dot(n_u, r.S + k * sz_xu + a, n_x, s.uy + k * n_u, 1) +
+                 la::Dot(n_u, s.Ky + k * sz_xu + a, n_x, s.l + k * n_u, 1);
+        s.p[idx] = v;
+    }
+    internal::ApplyCostToGo<T>(r, r.x + n_x, nullptr, s.Pb);
+    for (int k = H - 1; k >= 0; --k) {
+        for (int a = tid; a < n_x; a += n_threads)
+            s.p[k * n_x + a] +=
+                internal::DotSum(n_x, s.Acl + k * sz_xx + a, n_x,
+                                 s.p + (k + 1) * n_x, s.Pb + k * n_x);
+        __syncthreads();
+    }
+
+    // Feedforward uy + Z u_B in l.
+    for (int idx = tid; idx < H * n_u; idx += n_threads) {
+        const int k = idx / n_u;
+        s.l[idx] += internal::DotSum(n_x, r.B + k * sz_xu + idx % n_u, n_u,
+                                     s.p + (k + 1) * n_x, s.Pb + k * n_x);
+    }
+    __syncthreads();
+    for (int idx = tid; idx < H * n_u; idx += n_threads) {
+        const int k = idx / n_u, a = idx % n_u, rho = s.rho[k];
+        if (a < n_u - rho)
+            r.u[idx] = -la::Dot(n_u, s.Qd + k * sz_uu + rho + a, n_u,
+                                s.l + k * n_u, 1);
+    }
+    __syncthreads();
+    for (int k = tid; k < H; k += n_threads)
+        internal::Trsv<true, true>(s.fac + k * sz_nn, n_u - s.rho[k], n_ux,
+                                   r.u + k * n_u);
+    __syncthreads();
+    for (int idx = tid; idx < H * n_u; idx += n_threads) {
+        const int k = idx / n_u, rho = s.rho[k];
+        s.l[idx] =
+            s.uy[idx] + la::Dot(n_u - rho,
+                                s.Qd + static_cast<size_t>(idx) * n_u + rho, 1,
+                                r.u + k * n_u, 1);
+    }
+    __syncthreads();
 
     // Forward pass.
+    for (int idx = tid; idx < H * n_x; idx += n_threads)
+        r.x[n_x + idx] =
+            r.b[idx] + la::Dot(n_u, r.B + static_cast<size_t>(idx) * n_u, 1,
+                               s.l + idx / n_x * n_u, 1);
     for (int a = tid; a < n_x; a += n_threads) {
         r.x[a] = T(0);
         r.mu[a] = s.p[a];
+        s.eta[a] = T(0);
     }
-    for (int i = tid; i < n_s; i += n_threads) eta[i] = T(0);
     __syncthreads();
-    for (int k = 0; k < horizon; ++k) {
-        const int m_next = s.m[k + 1], n_rows = m_next + n_h, rho = s.rho[k],
-                  m = s.m[k], nz = n_u - rho;
-        const int nz_after = k + 1 < horizon ? n_u - s.rho[k + 1] : 0;
-        const int* perm = s.perm + static_cast<size_t>(k) * n_s;
-        const T* L = s.Ld + k * sz_su;
-        const T* Q12 = s.Qd + k * sz_uu;
-        const T* Ky = s.Ky + k * sz_xu;
-        const T* Hnext = s.Hc + (k + 1) * sz_xx;
-        const T* N = s.fac + k * sz_nn;
-        const T* A = r.A + k * sz_xx;
-        const T* B = r.B + k * sz_xu;
-        const T* R = r.R + k * sz_uu;
-        const T* S = r.S + k * sz_xu;
-        const T* x = r.x + k * n_x;
-        T* x_next = r.x + (k + 1) * n_x;
-        T* mu_next = r.mu + (k + 1) * n_x;
-        T* u = r.u + k * n_u;
-
-        // u = Ky x + uy + Z u_B,  u_B = -Lam^-T (L x + l)
-        for (int a = tid; a < nz; a += n_threads)
-            rr[a] =
-                -s.l[k * n_u + a] - la::Dot(n_x, N + nz * n_ux + a, n_ux, x, 1);
-        __syncthreads();
-        la::TrsmLower<true>(N, nz, n_ux, rr, 1, 1);
-        for (int a = tid; a < n_u; a += n_threads)
-            u[a] = s.uy[k * n_u + a] + la::Dot(n_x, Ky + a * n_x, 1, x, 1) +
-                   la::Dot(nz, Q12 + a * n_u + rho, 1, rr, 1);
-        __syncthreads();
+    for (int k = 0; k < H; ++k) {
         for (int a = tid; a < n_x; a += n_threads)
-            x_next[a] = r.b[k * n_x + a] + la::Dot(n_x, A + a * n_x, 1, x, 1) +
-                        la::Dot(n_u, B + a * n_u, 1, u, 1);
+            r.x[(k + 1) * n_x + a] +=
+                la::Dot(n_x, s.Acl + k * sz_xx + a * n_x, 1, r.x + k * n_x, 1);
         __syncthreads();
-        internal::ApplyCostToGo(s.fac + (k + 1) * sz_nn + nz_after * (n_ux + 1),
-                                n_x, n_ux, x_next, s.p + (k + 1) * n_x, tmp,
-                                mu_next);
+    }
+    for (int idx = tid; idx < H * n_u; idx += n_threads)
+        r.u[idx] =
+            s.l[idx] + la::Dot(n_x, s.Ky + static_cast<size_t>(idx) * n_x, 1,
+                               r.x + idx / n_u * n_x, 1);
+    internal::ApplyCostToGo(r, r.x + n_x, s.p + n_x, r.mu + n_x);
 
-        // xi = [nu_t; eta], then [eta+; nu] = T^T xi
-        for (int a = tid; a < n_u; a += n_threads)
-            rr[a] = r.r[k * n_u + a] + r.gamma * u[a] +
-                    la::Dot(n_u, R + a * n_u, 1, u, 1) +
-                    la::Dot(n_x, S + a * n_x, 1, x, 1) +
-                    la::Dot(n_x, B + a, n_u, mu_next, 1);
-        __syncthreads();
-        for (int i = tid; i < n_rows; i += n_threads)
-            v[i] = i < rho ? -la::Dot(n_u, Q12 + i, n_u, rr, 1) -
-                                 la::Dot(m, L + rho * n_u + i, n_u, eta, 1)
-                           : eta[i - rho];
-        __syncthreads();
-        la::TrsmLower<true>(L, rho, n_u, v, 1, 1);
+    // Multipliers of the equalities.
+    for (int idx = tid; idx < H * n_u; idx += n_threads) {
+        const int k = idx / n_u, a = idx % n_u;
+        s.l[idx] =
+            r.r[idx] + r.gamma * r.u[idx] +
+            la::Dot(n_u, r.R + static_cast<size_t>(idx) * n_u, 1, r.u + k * n_u,
+                    1) +
+            la::Dot(n_x, r.S + static_cast<size_t>(idx) * n_x, 1, r.x + k * n_x,
+                    1) +
+            la::Dot(n_x, r.B + k * sz_xu + a, n_u, r.mu + (k + 1) * n_x, 1);
+    }
+    __syncthreads();
+    for (int idx = tid; idx < H * n_s; idx += n_threads) {
+        const int k = idx / n_s, i = idx % n_s;
+        if (i < s.rho[k])
+            s.vs[idx] =
+                -la::Dot(n_u, s.Qd + k * sz_uu + i, n_u, s.l + k * n_u, 1);
+    }
+    __syncthreads();
+    for (int k = tid; k < H; k += n_threads)
+        internal::Trsv<false, true>(s.Ld + k * sz_su, s.rho[k], n_u,
+                                    s.vs + k * n_s);
+    __syncthreads();
+    for (int k = 0; k < H; ++k) {
+        const int m_next = s.m[k + 1], n_rows = m_next + n_h, rho = s.rho[k];
+        const int m = k > 0 ? s.m[k] : 0;  // eta_0 = 0
+        const T* eta = s.eta + k * n_x;
         for (int i = tid; i < n_rows; i += n_threads) {
-            const int j = perm[i];
+            const int j = s.perm[static_cast<size_t>(k) * n_s + i];
+            const T v = i < rho
+                            ? s.vs[k * n_s + i] -
+                                  la::Dot(m, s.Ld + k * sz_su + rho * n_u + i,
+                                          n_u, eta, 1)
+                            : (k > 0 ? eta[i - rho] : T(0));
             if (j < m_next)
-                eta[j] = v[i];
+                s.eta[(k + 1) * n_x + j] = v;
             else
-                r.nu[k * n_h + j - m_next] = v[i];
+                r.nu[k * n_h + j - m_next] = v;
         }
         __syncthreads();
-        for (int a = tid; a < n_x; a += n_threads)
-            mu_next[a] += la::Dot(m_next, Hnext + a, n_x, eta, 1);
-        __syncthreads();
     }
-    for (int a = tid; a < n_h_K; a += n_threads) r.nu_K[a] = eta[a];
+    for (int idx = tid; idx < H * n_x; idx += n_threads) {
+        const int k = idx / n_x + 1;
+        r.mu[n_x + idx] += la::Dot(s.m[k], s.Hc + k * sz_xx + idx % n_x, n_x,
+                                   s.eta + k * n_x, 1);
+    }
+    for (int a = tid; a < static_cast<int>(r.n_h_K); a += n_threads)
+        r.nu_K[a] = s.eta[H * n_x + a];
     __syncthreads();
     return feasible ? RiccatiStatus::kSuccess : RiccatiStatus::kInfeasible;
 }

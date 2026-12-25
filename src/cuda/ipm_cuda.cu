@@ -467,7 +467,7 @@ IpmProblemBatched<T> MakeIpmCuda(size_t n_batch, size_t horizon, size_t n_x,
     p.n_h_K = n_h_K;
     p.n_c = n_c;
     try {
-        ForEachIpmArray(p, [](auto& ptr, size_t n) {
+        auto allocate = [](auto& ptr, size_t n) {
             using Ptr = std::remove_reference_t<decltype(ptr)>;
             using U = std::remove_pointer_t<Ptr>;
             if (n == 0) return;
@@ -475,7 +475,9 @@ IpmProblemBatched<T> MakeIpmCuda(size_t n_batch, size_t horizon, size_t n_x,
             cuda::CudaCheck(cudaMalloc(&d, n * sizeof(U)), "cudaMalloc");
             ptr = static_cast<Ptr>(d);
             cuda::CudaCheck(cudaMemset(d, 0, n * sizeof(U)), "cudaMemset");
-        });
+        };
+        ForEachIpmArray(p, allocate);
+        ForEachCudaFactorsArray(p, allocate);
     } catch (...) {
         FreeIpmCuda(p);
         throw;
@@ -485,10 +487,12 @@ IpmProblemBatched<T> MakeIpmCuda(size_t n_batch, size_t horizon, size_t n_x,
 
 template <class T>
 void FreeIpmCuda(IpmProblemBatched<T>& p) {
-    ForEachIpmArray(p, [](auto& ptr, size_t) {
+    auto release = [](auto& ptr, size_t) {
         cudaFree(ptr);
         ptr = nullptr;
-    });
+    };
+    ForEachIpmArray(p, release);
+    ForEachCudaFactorsArray(p, release);
 }
 
 #define BOCQP_INST(T)                                                          \

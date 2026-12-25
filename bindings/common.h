@@ -112,6 +112,11 @@ void RiccatiFactorsFields(RiccatiFactors<T>& s, size_t N, size_t H, size_t nx,
     f("factors_Hc", s.Hc, {N, H + 1, nx, nx});
     f("factors_h", s.h, {N, H + 1, nx});
     f("factors_m", s.m, {N, H + 1});
+    f("factors_P", s.P, {N, H + 1, nx, nx});
+    f("factors_Acl", s.Acl, {N, H, nx, nx});
+    f("factors_Pb", s.Pb, {N, H, nx});
+    f("factors_eta", s.eta, {N, H + 1, nx});
+    f("factors_vs", s.vs, {N, H, ns});
     f("factors_work", s.work,
       {N, RiccatiFactors<T>::WorkSize(nx, nu, nh, has_eq)});
 }

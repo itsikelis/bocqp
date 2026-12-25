@@ -74,7 +74,7 @@ RiccatiBatch<T> MakeRiccatiCuda(size_t n_batch, size_t horizon, size_t n_x,
     r.n_h = n_h;
     r.n_h_K = n_h_K;
     try {
-        ForEachRiccatiArray(r, [](auto& ptr, size_t n) {
+        auto allocate = [](auto& ptr, size_t n) {
             using Ptr = std::remove_reference_t<decltype(ptr)>;
             using U = std::remove_pointer_t<Ptr>;
             if (n == 0) return;
@@ -82,7 +82,9 @@ RiccatiBatch<T> MakeRiccatiCuda(size_t n_batch, size_t horizon, size_t n_x,
             cuda::CudaCheck(cudaMalloc(&p, n * sizeof(U)), "cudaMalloc");
             ptr = static_cast<Ptr>(p);
             cuda::CudaCheck(cudaMemset(p, 0, n * sizeof(U)), "cudaMemset");
-        });
+        };
+        ForEachRiccatiArray(r, allocate);
+        ForEachCudaFactorsArray(r, allocate);
     } catch (...) {
         FreeRiccatiCuda(r);
         throw;
@@ -92,10 +94,12 @@ RiccatiBatch<T> MakeRiccatiCuda(size_t n_batch, size_t horizon, size_t n_x,
 
 template <class T>
 void FreeRiccatiCuda(RiccatiBatch<T>& r) {
-    ForEachRiccatiArray(r, [](auto& ptr, size_t) {
+    auto release = [](auto& ptr, size_t) {
         cudaFree(ptr);
         ptr = nullptr;
-    });
+    };
+    ForEachRiccatiArray(r, release);
+    ForEachCudaFactorsArray(r, release);
 }
 
 #define BOCQP_INST(T)                                                         \

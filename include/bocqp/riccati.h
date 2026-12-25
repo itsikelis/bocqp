@@ -65,6 +65,15 @@ struct RiccatiFactors {
     T* h = nullptr;    // [n_batch, horizon+1, n_x]
     int* m = nullptr;  // [n_batch, horizon+1]
 
+    // Only used by the CUDA solve; nullptr on the CPU. There the feedback is
+    // also stored, in the free block above F in fac or, with the equalities, in
+    // place of Ky, and L2 L1^-1 in place of L2 in Ld.
+    T* P = nullptr;    // [n_batch, horizon+1, n_x, n_x] F F^T; unused at k = 0
+    T* Acl = nullptr;  // [n_batch, horizon, n_x, n_x] closed loop A + B K
+    T* Pb = nullptr;   // [n_batch, horizon, n_x]
+    T* eta = nullptr;  // [n_batch, horizon+1, n_x] multiplier of Hc x + h = 0
+    T* vs = nullptr;   // [n_batch, horizon, n_s]
+
     T* work;  // [n_batch, WorkSize] scratch
 
     static BOCQP_HD size_t WorkSize(size_t n_x, size_t n_u, size_t n_h,
@@ -92,13 +101,19 @@ struct RiccatiFactors {
         s.Hc = OffsetPtr(Hc, i * (H + 1) * n_x * n_x);
         s.h = OffsetPtr(h, i * (H + 1) * n_x);
         s.m = OffsetPtr(m, i * (H + 1));
+        s.P = OffsetPtr(P, i * (H + 1) * n_x * n_x);
+        s.Acl = OffsetPtr(Acl, i * H * n_x * n_x);
+        s.Pb = OffsetPtr(Pb, i * H * n_x);
+        s.eta = OffsetPtr(eta, i * (H + 1) * n_x);
+        s.vs = OffsetPtr(vs, i * H * n_s);
         s.work = work + i * WorkSize(n_x, n_u, n_h, Qd != nullptr);
         return s;
     }
 };
 
 // Calls f(field, n) for every array of a batched RiccatiFactors, n being its
-// number of elements (0 for the equality fields without has_eq).
+// number of elements (0 for the equality fields without has_eq). The CUDA-only
+// arrays are left to ForEachCudaFactorsArray.
 template <class T, class F>
 void ForEachFactorsArray(RiccatiFactors<T>& s, size_t N, size_t H, size_t nx,
                          size_t nu, size_t nh, bool has_eq, F&& f) {
@@ -116,6 +131,19 @@ void ForEachFactorsArray(RiccatiFactors<T>& s, size_t N, size_t H, size_t nx,
     f(s.h, E * (H + 1) * nx);
     f(s.m, E * (H + 1));
     f(s.work, N * RiccatiFactors<T>::WorkSize(nx, nu, nh, has_eq));
+}
+
+// The same for the arrays that only CUDA uses. p is a batched Riccati,
+// AdmmProblem or IpmProblem.
+template <class P, class F>
+void ForEachCudaFactorsArray(P& p, F&& f) {
+    const size_t N = p.n_batch, H = p.horizon, nx = p.n_x, nh = p.n_h,
+                 E = nh > 0 || p.n_h_K > 0 ? N : 0;
+    f(p.factors.P, N * (H + 1) * nx * nx);
+    f(p.factors.Acl, N * H * nx * nx);
+    f(p.factors.Pb, N * H * nx);
+    f(p.factors.eta, E * (H + 1) * nx);
+    f(p.factors.vs, E * H * (nx + nh));
 }
 
 // ---- LQR from x_0 = 0, optionally with stage and terminal equality

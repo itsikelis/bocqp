@@ -20,21 +20,14 @@ __device__ T Dot(int n, const T* x, int inc_x, const T* y, int inc_y) {
     return s;
 }
 
-// X (n x nrhs) <- L^{-1} X, or L^{-T} X with trans; L lower triangular.
-template <bool trans, class T>
+// X (n x nrhs) <- L^{-1} X; L lower triangular.
+template <class T>
 __device__ void TrsmLower(const T* L, int n, int ldl, T* X, int nrhs, int ldx) {
     for (int col = threadIdx.x; col < nrhs; col += blockDim.x) {
         T* x = X + col;
-        if (trans) {
-            for (int i = n - 1; i >= 0; --i)
-                x[i * ldx] = (x[i * ldx] - Dot(n - i - 1, L + (i + 1) * ldl + i,
-                                               ldl, x + (i + 1) * ldx, ldx)) /
-                             L[i * ldl + i];
-        } else {
-            for (int i = 0; i < n; ++i)
-                x[i * ldx] = (x[i * ldx] - Dot(i, L + i * ldl, 1, x, ldx)) /
-                             L[i * ldl + i];
-        }
+        for (int i = 0; i < n; ++i)
+            x[i * ldx] =
+                (x[i * ldx] - Dot(i, L + i * ldl, 1, x, ldx)) / L[i * ldl + i];
     }
     __syncthreads();
 }
