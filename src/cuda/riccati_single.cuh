@@ -24,33 +24,18 @@ namespace cuda {
 
 namespace internal {
 
-// F_K in the last slot of factors.fac.
+// F_K in the last slot of factors.fac, and P_K.
 template <class T>
-__device__ bool FactorizeTerminal(const RiccatiItem<T>& r, T* diag) {
+__device__ bool FactorizeTerminal(const RiccatiItem<T>& r, T* work) {
     const int n_x = r.n_x, n_ux = r.n_u + r.n_x;
-    T* F = r.factors.fac + r.horizon * n_ux * n_ux;
-    const T* Q = r.Q + r.horizon * n_x * n_x;
+    const size_t horizon = r.horizon;
+    T* F = r.factors.fac + horizon * n_ux * n_ux;
+    const T* Q = r.Q + horizon * n_x * n_x;
     for (int idx = threadIdx.x; idx < n_x * n_x; idx += blockDim.x)
         F[idx / n_x * n_ux + idx % n_x] = Q[idx];
     __syncthreads();
-    return la::SemiCholFactor(F, n_x, n_ux, 0, diag);
-}
-
-// P_k = F_k F_k^T for k = 1..horizon (P_0 is not needed, x_0 = 0).
-template <class T>
-__device__ void StoreCostToGo(const RiccatiItem<T>& r) {
-    const RiccatiFactors<T>& s = r.factors;
-    const int n_x = r.n_x, n_u = r.n_u, n_ux = n_u + n_x, horizon = r.horizon;
-    const int sz = n_x * n_x;
-    for (int idx = threadIdx.x; idx < horizon * sz; idx += blockDim.x) {
-        const int k = idx / sz + 1, i = idx % sz / n_x, j = idx % n_x;
-        const int nz = k == horizon ? 0 : n_u - (r.HasEq() ? s.rho[k] : 0);
-        const T* F =
-            s.fac + (static_cast<size_t>(k) * n_ux * n_ux + nz * (n_ux + 1));
-        s.P[static_cast<size_t>(k) * sz + i * n_x + j] =
-            la::Dot((i < j ? i : j) + 1, F + i * n_ux, 1, F + j * n_ux, 1);
-    }
-    __syncthreads();
+    return la::SemiCholFactor(F, n_x, n_ux, 0,
+                              r.factors.P + horizon * n_x * n_x, work);
 }
 
 // out = P v + c for the stages 1..horizon, where the arrays v, c and out start;
@@ -135,9 +120,10 @@ __device__ void StoreClosedLoop(const RiccatiItem<T>& r) {
             eq ? s.Ky + static_cast<size_t>(k) * n_u * n_x + c
                : s.fac + static_cast<size_t>(k) * n_ux * n_ux + n_u + c;
         s.Acl[idx] =
-            r.A[idx] + la::Dot(n_u,
-                               r.B + (static_cast<size_t>(k) * n_x + a) * n_u,
-                               1, K, eq ? n_x : n_ux);
+            r.A[idx] +
+            la::SparseDot<T>(n_u, nullptr,
+                             r.B + (static_cast<size_t>(k) * n_x + a) * n_u, 1,
+                             K, eq ? n_x : n_ux);
     }
     __syncthreads();
 }
@@ -162,9 +148,9 @@ __device__ RiccatiStatus RiccatiFactorizeItem(const RiccatiItem<T>& r) {
                  sz_uu = static_cast<size_t>(n_u) * n_u,
                  sz_nn = static_cast<size_t>(n_ux) * n_ux;
     T* G = s.work;
-    T* diag = G + n_x * n_ux;
+    T* vec = G + n_x * n_ux;
 
-    if (!internal::FactorizeTerminal(r, diag))
+    if (!internal::FactorizeTerminal(r, vec))
         return RiccatiStatus::kNotPositiveDefinite;
     for (int k = horizon - 1; k >= 0; --k) {
         const T* Fnext =
@@ -179,16 +165,16 @@ __device__ RiccatiStatus RiccatiFactorizeItem(const RiccatiItem<T>& r) {
         // G = F+^T [B A]
         for (int idx = tid; idx < n_x * n_ux; idx += n_threads) {
             const int i = idx / n_ux, c = idx % n_ux;
-            const T* F_i = Fnext + i * n_ux + i;
-            G[idx] = c < n_u ? la::Dot(n_x - i, F_i, n_ux, B + i * n_u + c, n_u)
-                             : la::Dot(n_x - i, F_i, n_ux,
-                                       A + i * n_x + c - n_u, n_x);
+            const T* Fi = Fnext + i * n_ux + i;
+            G[idx] = c < n_u ? la::Dot(n_x - i, Fi, n_ux, B + i * n_u + c, n_u)
+                             : la::Dot(n_x - i, Fi, n_ux, A + i * n_x + c - n_u,
+                                       n_x);
         }
         __syncthreads();
         // N = [R + gamma I, .; S^T, Q] + G^T G, lower triangle
-        for (int idx = tid; idx < n_ux * n_ux; idx += n_threads) {
-            const int a = idx / n_ux, c = idx % n_ux;
-            if (c > a) continue;
+        for (int idx = tid; idx < n_ux * (n_ux + 1) / 2; idx += n_threads) {
+            int a, c;
+            la::LowerIndex(idx, n_ux, &a, &c);
             T v;
             if (a < n_u)
                 v = R[a * n_u + c] + (a == c ? r.gamma : T(0));
@@ -196,13 +182,12 @@ __device__ RiccatiStatus RiccatiFactorizeItem(const RiccatiItem<T>& r) {
                 v = S[c * n_x + a - n_u];
             else
                 v = Q[(a - n_u) * n_x + c - n_u];
-            N[idx] = v + la::Dot(n_x, G + a, n_ux, G + c, n_ux);
+            N[a * n_ux + c] = v + la::Dot(n_x, G + a, n_ux, G + c, n_ux);
         }
         __syncthreads();
-        if (!la::SemiCholFactor(N, n_ux, n_ux, n_u, diag))
+        if (!la::SemiCholFactor(N, n_ux, n_ux, n_u, s.P + k * sz_xx, vec))
             return RiccatiStatus::kNotPositiveDefinite;
     }
-    internal::StoreCostToGo(r);
     internal::StoreClosedLoop(r);
     return RiccatiStatus::kSuccess;
 }
@@ -224,9 +209,13 @@ __device__ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
     // Scratch
     T* G = s.work;
     T* E = G + n_x * n_ux;
-    T* RV = E + n_x * n_ux;
-    T* Cb = RV + n_u * n_ux;
-    T* vec = Cb + n_s * n_x;  // [2 n_ux + 2 n_s]
+    T* W = E + n_x * n_ux;  // [B; R + gamma I; S^T] [Q1 Q2]
+    T* WR = W + n_x * n_u;
+    T* WS = WR + n_u * n_u;
+    T* RQ = WS + n_x * n_u;  // [rho, n_u] Q1^T (R + gamma I) [Q1 Q2]
+    T* V = RQ + n_u * n_u;   // [rho, n_x]
+    T* Cb = V + n_u * n_x;
+    T* vec = Cb + n_s * n_x;  // scratch of the QR and Cholesky
 
     if (!internal::FactorizeTerminal(r, vec))
         return RiccatiStatus::kNotPositiveDefinite;
@@ -260,8 +249,13 @@ __device__ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
             L[idx] = a < m_next ? la::Dot(n_x, Hnext + a * n_x, 1, B + c, n_u)
                                 : D[(a - m_next) * n_u + c];
         }
-        const int rho =
-            la::PivotedQr(L, n_rows, n_u, rank_tol, Q12, perm, vec, vec + n_u);
+        for (int idx = tid; idx < n_x * n_u; idx += n_threads) W[idx] = B[idx];
+        for (int idx = tid; idx < n_u * n_u; idx += n_threads)
+            WR[idx] = R[idx] + (idx / n_u == idx % n_u ? r.gamma : T(0));
+        for (int idx = tid; idx < n_x * n_u; idx += n_threads)
+            WS[idx] = S[idx % n_u * n_x + idx / n_u];
+        const int rho = la::PivotedQr(L, n_rows, n_u, rank_tol, Q12, perm, W,
+                                      2 * n_x + n_u, vec);
         const int m = n_rows - rho, nz = n_u - rho, n = nz + n_x;
         if (tid == 0) {
             s.rho[k] = rho;
@@ -284,29 +278,27 @@ __device__ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
                 Cb[a * n_x + c] - la::Dot(rho, L + a * n_u, 1, Cb + c, n_x);
         }
 
-        // 2. Reduced variables: u = Z u_B + Ky x + uy.
+        // 2. Reduced variables: u = Z u_B + Ky x + uy, with Ky = -Q1 Ct and Ct
+        // the first rho rows of Cb.
         for (int idx = tid; idx < n_u * n_x; idx += n_threads)
             Ky[idx] =
                 -la::Dot(rho, Q12 + idx / n_x * n_u, 1, Cb + idx % n_x, n_x);
-        __syncthreads();
-        // E = [B Z, A + B Ky], RV = [(R + gamma I) Z, S + (R + gamma I) Ky]
-        const T* Z = Q12 + rho;  // leading dimension n_u
+        // E = [B Z, A + B Ky]
         for (int idx = tid; idx < n_x * n; idx += n_threads) {
             const int a = idx / n, c = idx % n;
-            E[idx] = c < nz ? la::Dot(n_u, B + a * n_u, 1, Z + c, n_u)
-                            : A[a * n_x + c - nz] + la::Dot(n_u, B + a * n_u, 1,
-                                                            Ky + c - nz, n_x);
+            E[idx] = c < nz ? W[a * n_u + rho + c]
+                            : A[a * n_x + c - nz] - la::Dot(rho, W + a * n_u, 1,
+                                                            Cb + c - nz, n_x);
         }
-        for (int idx = tid; idx < n_u * n; idx += n_threads) {
-            const int a = idx / n, c = idx % n;
-            RV[idx] = c < nz
-                          ? la::Dot(n_u, R + a * n_u, 1, Z + c, n_u) +
-                                r.gamma * Z[a * n_u + c]
-                          : S[a * n_x + c - nz] +
-                                la::Dot(n_u, R + a * n_u, 1, Ky + c - nz, n_x) +
-                                r.gamma * Ky[a * n_x + c - nz];
-        }
+        for (int idx = tid; idx < rho * n_u; idx += n_threads)
+            RQ[idx] = la::Dot(n_u, Q12 + idx / n_u, n_u, WR + idx % n_u, n_u);
         __syncthreads();
+        // V = (S^T Q1)^T - Q1^T (R + gamma I) Q1 Ct
+        for (int idx = tid; idx < rho * n_x; idx += n_threads) {
+            const int a = idx / n_x, c = idx % n_x;
+            V[idx] =
+                WS[c * n_u + a] - la::Dot(rho, RQ + a * n_u, 1, Cb + c, n_x);
+        }
         // G = F+^T E
         for (int idx = tid; idx < n_x * n; idx += n_threads) {
             const int i = idx / n;
@@ -314,29 +306,32 @@ __device__ RiccatiStatus RiccatiFactorizeItemEq(const RiccatiItem<T>& r) {
         }
         __syncthreads();
 
-        // 3. One Cholesky gives Lam, L and the factor of P.
-        for (int idx = tid; idx < n * n; idx += n_threads) {
-            const int a = idx / n, c = idx % n;
-            if (c > a) continue;
+        // 3. One Cholesky gives Lam, L, P and its factor.
+        const T* Z = Q12 + rho;  // leading dimension n_u
+        for (int idx = tid; idx < n * (n + 1) / 2; idx += n_threads) {
+            int a, c;
+            la::LowerIndex(idx, n, &a, &c);
             T v = la::Dot(n_x, G + a, n, G + c, n);
-            if (a < nz) {
-                v += la::Dot(n_u, Z + a, n_u, RV + c, n);
-            } else if (c < nz) {
-                v += la::Dot(n_u, RV + a, n, Z + c, n_u);
-            } else {
+            if (a < nz) {  // Z^T (R + gamma I) Z
+                v += la::Dot(n_u, Z + a, n_u, WR + rho + c, n_u);
+            } else if (c < nz) {  // (S + (R + gamma I) Ky)^T Z
+                const int i = a - nz;
+                v += WS[i * n_u + rho + c] -
+                     la::Dot(rho, Cb + i, n_x, RQ + rho + c, n_u);
+            } else {  // Q + S^T Ky + Ky^T (S + (R + gamma I) Ky)
                 const int i = a - nz, j = c - nz;
-                v += Q[i * n_x + j] + la::Dot(n_u, S + i, n_x, Ky + j, n_x) +
-                     la::Dot(n_u, Ky + i, n_x, RV + c, n);
+                v += Q[i * n_x + j] -
+                     la::Dot(rho, WS + i * n_u, 1, Cb + j, n_x) -
+                     la::Dot(rho, Cb + i, n_x, V + j, n_x);
             }
             N[a * n_ux + c] = v;
         }
         __syncthreads();
-        if (!la::SemiCholFactor(N, n, n_ux, nz, vec))
+        if (!la::SemiCholFactor(N, n, n_ux, nz, s.P + k * sz_xx, vec))
             return RiccatiStatus::kNotPositiveDefinite;
         nz_next = nz;
         m_next = m;
     }
-    internal::StoreCostToGo(r);
     internal::StoreClosedLoop(r);
     return RiccatiStatus::kSuccess;
 }

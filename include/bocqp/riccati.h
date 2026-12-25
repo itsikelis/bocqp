@@ -41,6 +41,9 @@ BOCQP_HD U* OffsetPtr(U* p, size_t n) {
     return p == nullptr ? nullptr : p + n;
 }
 
+// Columns eliminated at a time by the Cholesky factorization on CUDA.
+inline constexpr size_t kCholBlock = 16;
+
 // Factors of the square-root Riccati recursion and the vectors of the last
 // solve (see src/cpu/riccati_single.h for the notation). Written by
 // RiccatiFactorize* and RiccatiSolve*. n_ux = n_u + n_x, n_s = n_x + n_h; rho
@@ -79,9 +82,15 @@ struct RiccatiFactors {
     static BOCQP_HD size_t WorkSize(size_t n_x, size_t n_u, size_t n_h,
                                     bool has_eq) {
         const size_t n_ux = n_u + n_x, n_s = n_x + n_h;
-        const size_t plain = n_x * n_ux + 2 * n_ux;
-        return has_eq ? plain + n_x * n_ux + n_u * n_ux + n_s * n_x + 2 * n_s
-                      : plain;
+        // CUDA: [n_x, n_ux] and the Cholesky factorization; the CPU needs less.
+        const size_t chol = (1 + kCholBlock) * n_ux;
+        if (!has_eq) return n_x * n_ux + chol;
+        const size_t n_w = 2 * n_x + n_u,
+                     qr = 3 * n_u * n_u + n_w * n_u + n_s + n_u,
+                     solve = 3 * n_x + n_u + 2 * n_s;
+        // E, G, W, RQ, V, Cb and the scratch of the steps
+        return 2 * n_x * n_ux + n_w * n_u + n_u * n_ux + n_s * n_x + chol + qr +
+               solve;
     }
 
     // View of batch item i.

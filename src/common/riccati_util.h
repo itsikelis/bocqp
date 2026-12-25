@@ -68,15 +68,21 @@ BOCQP_HD T CholPivot(T d, T diag, bool semidefinite) {
 template <class T>
 BOCQP_HD T SemiCholEntry(T v, T l_jj, T left, T diag_i, T diag_j) {
     const T tol = SemidefiniteTol<T>();
-    if (!(l_jj > T(0))) {  // dropped column: v^2 <= diag_i diag_j up to tol
+    T e = T(0), excess = T(0);
+    if (l_jj > T(0)) {
+        e = v / l_jj;
+        excess = e * e - left;
+        if (excess <= T(0)) return e;
+    }
+    // A dropped column, or a pivot barely above rounding level, where v / l_jj
+    // is mostly rounding error: v has to be small next to sqrt(diag_i diag_j).
+    if (!(l_jj > T(0)) || !(excess <= tol * diag_i)) {
         const T a = v < T(0) ? -v : v;
         const T limit =
             Sqrt(tol) * Sqrt(Max(diag_i, T(0))) * Sqrt(Max(diag_j, T(0)));
-        return a <= limit ? T(0) : T(NAN);
+        if (!(a <= limit)) return T(NAN);
+        if (!(l_jj > T(0))) return T(0);
     }
-    const T e = v / l_jj, excess = e * e - left;
-    if (excess <= T(0)) return e;
-    if (!(excess <= tol * diag_i)) return T(NAN);
     const T max_entry = Sqrt(Max(left, T(0)));
     return e < T(0) ? -max_entry : max_entry;
 }

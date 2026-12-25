@@ -19,8 +19,10 @@ namespace cuda {
 // Q_c = Q + M^T diag(w) M + shift I
 // R_c = R + N^T diag(w) N + shift I,
 // S_c = S + N^T diag(w) M,
-// with one weight per constraint row, w [horizon+1, n_c]. All stages in
-// parallel.
+// with one weight per constraint row, w [horizon+1, n_c]. Q and R are
+// symmetric. All stages in parallel. Constraint rows are often sparse (bounds,
+// contact forces) and the threads of a warp mostly share a, so the zeros are
+// worth skipping.
 template <class T, template <class, bool> class Problem>
 __device__ void AugmentQuadratic(const Problem<T, false>& prob, const T* w,
                                  T shift) {
@@ -29,28 +31,36 @@ __device__ void AugmentQuadratic(const Problem<T, false>& prob, const T* w,
     const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
                  sz_uu = static_cast<size_t>(n_u) * n_u,
                  sz_ux = static_cast<size_t>(n_u) * n_x,
+                 tri_x = static_cast<size_t>(n_x) * (n_x + 1) / 2,
+                 tri_u = static_cast<size_t>(n_u) * (n_u + 1) / 2,
                  sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
-    for (size_t idx = threadIdx.x; idx < (horizon + 1) * sz_xx;
+    for (size_t idx = threadIdx.x; idx < (horizon + 1) * tri_x;
          idx += blockDim.x) {
-        const size_t k = idx / sz_xx;
-        const int a = (idx % sz_xx) / n_x, b = idx % n_x;
+        const size_t k = idx / tri_x;
+        int a, b;
+        la::LowerIndex(idx % tri_x, n_x, &a, &b);
         const T* Mk = prob.M + k * sz_cx;
         const T* wk = w + k * n_c;
-        T s = prob.Q[idx] + (a == b ? shift : T(0));
-        for (int j = 0; j < n_c; ++j)
-            s += Mk[j * n_x + a] * wk[j] * Mk[j * n_x + b];
-        prob.Qc[idx] = s;
+        const T* Qk = prob.Q + k * sz_xx;
+        T* Qck = prob.Qc + k * sz_xx;
+        T s = Qk[a * n_x + b] + (a == b ? shift : T(0));
+        s += la::SparseDot(n_c, wk, Mk + a, n_x, Mk + b, n_x);
+        Qck[a * n_x + b] = s;
+        Qck[b * n_x + a] = s;
     }
-    for (size_t idx = threadIdx.x; idx < horizon * sz_uu; idx += blockDim.x) {
-        const size_t k = idx / sz_uu;
-        const int a = (idx % sz_uu) / n_u, b = idx % n_u;
+    for (size_t idx = threadIdx.x; idx < horizon * tri_u; idx += blockDim.x) {
+        const size_t k = idx / tri_u;
+        int a, b;
+        la::LowerIndex(idx % tri_u, n_u, &a, &b);
         const T* Nk = prob.N + k * sz_cu;
         const T* wk = w + k * n_c;
-        T s = prob.R[idx] + (a == b ? shift : T(0));
-        for (int j = 0; j < n_c; ++j)
-            s += Nk[j * n_u + a] * wk[j] * Nk[j * n_u + b];
-        prob.Rc[idx] = s;
+        const T* Rk = prob.R + k * sz_uu;
+        T* Rck = prob.Rc + k * sz_uu;
+        T s = Rk[a * n_u + b] + (a == b ? shift : T(0));
+        s += la::SparseDot(n_c, wk, Nk + a, n_u, Nk + b, n_u);
+        Rck[a * n_u + b] = s;
+        Rck[b * n_u + a] = s;
     }
     for (size_t idx = threadIdx.x; idx < horizon * sz_ux; idx += blockDim.x) {
         const size_t k = idx / sz_ux;
@@ -59,8 +69,7 @@ __device__ void AugmentQuadratic(const Problem<T, false>& prob, const T* w,
         const T* Nk = prob.N + k * sz_cu;
         const T* wk = w + k * n_c;
         T s = prob.S[idx];
-        for (int j = 0; j < n_c; ++j)
-            s += Nk[j * n_u + a] * wk[j] * Mk[j * n_x + b];
+        s += la::SparseDot(n_c, wk, Nk + a, n_u, Mk + b, n_x);
         prob.Sc[idx] = s;
     }
     __syncthreads();
