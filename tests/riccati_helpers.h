@@ -67,6 +67,17 @@ RiccatiBatch<T> MakeRandomRiccati(const ProblemDims& d, uint64_t seed) {
     return r;
 }
 
+// Zero state cost, and rank one at the terminal stage: the cost-to-go is only
+// semidefinite.
+template <class T>
+void MakeCostSemidefinite(const RiccatiBatch<T>& r) {
+    const size_t N = r.n_batch, H = r.horizon, sz_xx = r.n_x * r.n_x;
+    std::fill_n(r.Q, N * (H + 1) * sz_xx, T(0));
+    std::fill_n(r.S, N * H * r.n_u * r.n_x, T(0));
+    for (size_t i = 0; i < N; ++i)
+        std::fill_n(r.Item(i).Q + H * sz_xx, sz_xx, T(1));
+}
+
 // Largest violation of the KKT conditions of the item, each relative to the
 // scale of the primal or of the stationarity terms. Includes gamma.
 template <class T>

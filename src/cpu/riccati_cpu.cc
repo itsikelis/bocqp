@@ -3,6 +3,7 @@
 #include <type_traits>
 
 #include "bocqp/riccati.h"
+#include "common/riccati_util.h"
 #include "cpu/parallel.h"
 #include "cpu/riccati_single.h"
 
@@ -44,13 +45,6 @@ void RunBackwardLinear(const RiccatiBatch<T>& r) {
             cpu::RiccatiBackwardLinearItem<T>(r_i);
         }
     }
-}
-
-// Whether the last RiccatiFactorize of an item failed.
-inline bool FactorizationFailed(int32_t status) {
-    return status ==
-               static_cast<int32_t>(RiccatiStatus::kNotPositiveDefinite) ||
-           status == static_cast<int32_t>(RiccatiStatus::kDependentConstraints);
 }
 
 template <class T>

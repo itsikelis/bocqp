@@ -2,6 +2,7 @@
 #define SRC_COMMON_RICCATI_UTIL_H_
 // Tolerances and pivot rules of the square-root Riccati recursion, shared by
 // the CPU and CUDA backends.
+#include <cstdint>
 #include <type_traits>
 
 #include "bocqp/riccati.h"
@@ -14,6 +15,13 @@ template <class T>
 BOCQP_HD T Eps() {
     return std::is_same<T, float>::value ? T(1.1920929e-7)
                                          : T(2.220446049250313e-16);
+}
+
+// Whether the last RiccatiFactorize of an item failed, from Riccati::status.
+BOCQP_HD inline bool FactorizationFailed(int32_t status) {
+    return status ==
+               static_cast<int32_t>(RiccatiStatus::kNotPositiveDefinite) ||
+           status == static_cast<int32_t>(RiccatiStatus::kDependentConstraints);
 }
 
 template <class T>

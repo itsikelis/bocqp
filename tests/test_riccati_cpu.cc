@@ -57,17 +57,12 @@ TEST_CASE_TEMPLATE("Riccati CPU reuses the factors", T, float, double) {
     }
 }
 
-// Zero state cost, also at the terminal stage: P is only semidefinite.
 TEST_CASE_TEMPLATE("Riccati CPU semidefinite cost", T, float, double) {
     for (size_t c = 0; c < kRiccatiCases.size(); ++c) {
         const ProblemDims& d = kRiccatiCases[c];
         INFO(d.ToString());
         RiccatiBatch<T> r = MakeRandomRiccati<T>(d, c);
-        std::fill_n(r.Q, d.n_batch * (d.horizon + 1) * d.n_x * d.n_x, T(0));
-        std::fill_n(r.S, d.n_batch * d.horizon * d.n_u * d.n_x, T(0));
-        for (size_t i = 0; i < d.n_batch; ++i)  // a rank-one terminal cost
-            for (size_t j = 0; j < d.n_x * d.n_x; ++j)
-                r.Item(i).Q[d.horizon * d.n_x * d.n_x + j] = T(1);
+        MakeCostSemidefinite(r);
         RiccatiFactorizeBatch(r);
         RiccatiSolveBatch(r);
         CheckRiccati(r);
