@@ -95,6 +95,28 @@ TEST_CASE_TEMPLATE("Ipm CUDA vs OSQP", T, float, double) {
     }
 }
 
+// As "Ipm CPU default parameters".
+TEST_CASE_TEMPLATE("Ipm CUDA default parameters", T, float, double) {
+    if (!HaveCudaDevice()) return;
+    for (const ProblemDims& dims : kDefaultParameterCases) {
+        INFO(dims.ToString());
+        IpmProblemBatched<T> prob = MakeRandomIpmCpu<T>(dims);
+        SolveOnCuda(IpmParameters<T>{}, prob);
+        IpmProblemBatched<double> ref = MakeRandomIpmCpu<double>(dims);
+        Ipm(IpmParameters<double>{}, ref);
+        const size_t n = (dims.horizon + 1) * dims.n_x;
+        for (size_t i = 0; i < dims.n_batch; ++i) {
+            INFO("item " << i);
+            CHECK(ref.status[i] == kIpmSolved);
+            CHECK(prob.status[i] == kIpmSolved);
+            CHECK(MaxRelDiff(prob.x + i * n, ref.x + i * n, n) <=
+                  Tolerance<T>::kOsqp);
+        }
+        FreeIpmCpu(prob);
+        FreeIpmCpu(ref);
+    }
+}
+
 // Both backends run the same algorithm: same solution, and in double the same
 // number of iterations.
 TEST_CASE_TEMPLATE("Ipm CUDA KKT and agreement with the CPU", T, float,

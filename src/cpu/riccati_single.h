@@ -9,7 +9,7 @@
 // stacked constraints
 //   Dbar u + Cbar x + dbar = 0,  Dbar = [H+ B; D], Cbar = [H+ A; C],
 //   dbar = [H+ b + h+; d]
-// with a pivoted QR of Dbar^T (instead of the SVD of the notes):
+// with a pivoted QR of Dbar^T (instead of SVD):
 //   Pi^T Dbar [Q1 Q2] = [L1 0; L2 0],  L1 lower triangular, rho x rho.
 // With T = [L1^-1 0; -L2 L1^-1 I] Pi^T, Y = -Q1 and Z = Q2:
 //   T Dbar [Y Z] = [-I 0; 0 0],  T Cbar = [Ct; H],  T dbar = [dt; h],

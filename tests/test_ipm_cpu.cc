@@ -54,6 +54,27 @@ TEST_CASE_TEMPLATE("Ipm CPU KKT", T, float, double) {
     }
 }
 
+// The defaults have to be within reach of the precision.
+TEST_CASE_TEMPLATE("Ipm CPU default parameters", T, float, double) {
+    for (const ProblemDims& dims : kDefaultParameterCases) {
+        INFO(dims.ToString());
+        IpmProblemBatched<T> prob = MakeRandomIpmCpu<T>(dims);
+        Ipm(IpmParameters<T>{}, prob);
+        IpmProblemBatched<double> ref = MakeRandomIpmCpu<double>(dims);
+        Ipm(IpmParameters<double>{}, ref);
+        const size_t n = (dims.horizon + 1) * dims.n_x;
+        for (size_t i = 0; i < dims.n_batch; ++i) {
+            INFO("item " << i);
+            CHECK(ref.status[i] == kIpmSolved);
+            CHECK(prob.status[i] == kIpmSolved);
+            CHECK(MaxRelDiff(prob.x + i * n, ref.x + i * n, n) <=
+                  Tolerance<T>::kOsqp);
+        }
+        FreeIpmCpu(prob);
+        FreeIpmCpu(ref);
+    }
+}
+
 // With every bound infinite the problem is an LQR, which one Newton step
 // solves.
 TEST_CASE_TEMPLATE("Ipm CPU without finite bounds", T, float, double) {

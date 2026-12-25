@@ -2,6 +2,7 @@
 #define BOCQP_IPM_H_
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 #include "bocqp/riccati.h"
 
@@ -40,15 +41,18 @@ struct IpmParameters {
     T riccati_rank_tol = T(0);
 
     // Tolerances
+    // The defaults depend on the precision.
+    static constexpr bool kIsFloat = std::is_same<T, float>::value;
+    static constexpr T kDefaultTol = kIsFloat ? T(1e-3) : T(1e-6);
     // Absolute, on the inf-norm of each residual.
-    T tol_stat = T(1e-6);  // stationarity
-    T tol_eq = T(1e-6);    // dynamics and equalities
-    T tol_ineq = T(1e-6);  // lb <= M x + N u + n <= ub, with slacks
-    T tol_comp = T(1e-6);  // products multiplier * slack
+    T tol_stat = kDefaultTol;  // stationarity
+    T tol_eq = kDefaultTol;    // dynamics and equalities
+    T tol_ineq = kDefaultTol;  // lb <= M x + N u + n <= ub, with slacks
+    T tol_comp = kDefaultTol;  // products multiplier * slack
     // Relative part, added to the first three: rel_tol x the largest term of
     // the stationarity rows (tol_stat) or the largest of |x|, |u| and
-    // |M x + N u + n| (tol_eq, tol_ineq). float problems usually need it.
-    T rel_tol = T(0);
+    // |M x + N u + n| (tol_eq, tol_ineq).
+    T rel_tol = kIsFloat ? T(1e-3) : T(0);
     int max_iter = 50;
 
     T alpha_min = T(1e-12);  // smallest step length

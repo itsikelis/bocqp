@@ -97,8 +97,9 @@ fewer iterations than the ADMM, each of them more expensive. Two differences:
   possible, `IpmParameters::mask_equal_bounds` solves nearly all such problems
   in `double`, but only about half of them in `float`.
 
-In `float`, also loosen the tolerances and set `rel_tol` (e.g. all to `1e-4`,
-as `examples/python/di_ipm.py`).
+The default tolerances depend on the precision: `1e-6` in `double`, and `1e-3`
+with `rel_tol = 1e-3` in `float`. In Python, the tolerances of `IpmParameters` are
+`None` until set, which stands for these defaults.
 
 The examples solve batches of double integrators with input and velocity
 limits:

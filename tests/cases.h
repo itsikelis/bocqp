@@ -19,6 +19,13 @@ static const std::vector<ProblemDims> kCases = {
     {32, 50, 12, 4, 2, 8}, {8, 20, 6, 3, 0, 3, 2}, {8, 20, 6, 3, 2, 3, 1, 1},
 };
 
+// Sizes for the default IpmParameters, up to that of a humanoid.
+static const std::vector<ProblemDims> kDefaultParameterCases = {
+    {16, 20, 4, 2, 1, 4},
+    {16, 20, 12, 6, 2, 24},
+    {4, 20, 71, 59, 2, 142},
+};
+
 // Stopping tolerance of Admm and Ipm (absolute = relative) and the largest
 // difference allowed between their x, u and those of OSQP (MaxRelDiff).
 template <class T>

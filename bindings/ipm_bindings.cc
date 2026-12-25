@@ -2,14 +2,17 @@
 // device): an IpmProblem handle from MakeIpmCpu / MakeIpmCuda.
 // ipm_batch(params, prob, stream): Ipm on the handle's arrays, which nothing
 // reallocates. IpmParameters is bocqp::IpmParameters<double>, converted to
-// float for float32 problems.
+// float for float32 problems, except for the tolerances that are not set: they
+// get the defaults of the problem's precision.
 // Python.h has to precede the standard headers.
 // clang-format off
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/optional.h>
 // clang-format on
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <stdexcept>
 
 #include "bindings/common.h"
@@ -20,7 +23,12 @@ namespace bindings {
 namespace {
 
 using IpmHandle = Handle<IpmProblemBatched>;
-using Params = IpmParameters<double>;
+
+// The tolerances hide those of the base. Without a value (None in Python) they
+// are the defaults of the problem's precision.
+struct Params : IpmParameters<double> {
+    std::optional<double> tol_stat, tol_eq, tol_ineq, tol_comp, rel_tol;
+};
 
 // Every array of an IpmProblemBatched with its name and shape, in the order of
 // ForEachIpmArray.
@@ -133,7 +141,8 @@ nb::object MakeIpmProblemPy(size_t n_batch, size_t horizon, size_t n_x,
                                   cuda, device);
 }
 
-void Check(const Params& p) {
+template <class T>
+void Check(const IpmParameters<T>& p) {
     const int warm_start = static_cast<int>(p.warm_start);
     if (warm_start < 0 || warm_start > 2)
         throw std::invalid_argument("warm_start must be an IpmWarmStart");
@@ -148,17 +157,20 @@ void Check(const Params& p) {
         throw std::invalid_argument("need tau_min < tol_comp");
 }
 
-// The parameters in the problem's precision (a copy on the stack).
+// The checked parameters in the problem's precision (a copy on the stack).
 template <class T>
 IpmParameters<T> Cast(const Params& d) {
     IpmParameters<T> p{};
     p.riccati_gamma = T(d.riccati_gamma);
     p.riccati_rank_tol = T(d.riccati_rank_tol);
-    p.tol_stat = T(d.tol_stat);
-    p.tol_eq = T(d.tol_eq);
-    p.tol_ineq = T(d.tol_ineq);
-    p.tol_comp = T(d.tol_comp);
-    p.rel_tol = T(d.rel_tol);
+    auto set = [](const std::optional<double>& v, T* dst) {
+        if (v) *dst = T(*v);
+    };
+    set(d.tol_stat, &p.tol_stat);
+    set(d.tol_eq, &p.tol_eq);
+    set(d.tol_ineq, &p.tol_ineq);
+    set(d.tol_comp, &p.tol_comp);
+    set(d.rel_tol, &p.rel_tol);
     p.max_iter = d.max_iter;
     p.alpha_min = T(d.alpha_min);
     p.mu0 = T(d.mu0);
@@ -168,11 +180,11 @@ IpmParameters<T> Cast(const Params& d) {
     p.mask_equal_bounds = d.mask_equal_bounds;
     p.warm_start = d.warm_start;
     p.warm_start_min = T(d.warm_start_min);
+    Check(p);
     return p;
 }
 
 void IpmPy(const Params& params, const IpmHandle& h, uintptr_t stream) {
-    Check(params);
     Solve(
         h, stream,
         [&](auto& p) {
@@ -206,9 +218,13 @@ void BindIpm(nb::module_& m) {
         .value("PRIMAL", IpmWarmStart::kPrimal)
         .value("PRIMAL_DUAL", IpmWarmStart::kPrimalDual);
 
-    nb::class_<Params>(m, "IpmParameters",
-                       "bocqp::IpmParameters, with the C++ defaults. Stored in "
-                       "float64 and converted for float32 problems.")
+    nb::class_<Params>(
+        m, "IpmParameters",
+        "bocqp::IpmParameters, with the C++ defaults. Stored in "
+        "float64 and converted for float32 problems. The "
+        "tolerances tol_* and rel_tol are None until set, which "
+        "stands for the defaults of the problem's dtype: 1e-3 in "
+        "float32, 1e-6 and rel_tol = 0 in float64.")
         .def(nb::init<>())
         .def_rw("riccati_gamma", &Params::riccati_gamma)
         .def_rw("riccati_rank_tol", &Params::riccati_rank_tol)

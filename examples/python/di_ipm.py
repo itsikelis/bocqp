@@ -53,8 +53,7 @@ def main():
     prob.ub[..., 1] = v_max
     prob.lb.copy_(-prob.ub)
 
-    # Default parameters: cold start, absolute tolerances of 1e-6. float32
-    # needs looser and relative ones.
+    # Default parameters: cold start, tolerances of 1e-6 (1e-3 in float32).
     params = bocqp.IpmParameters()
     if dtype == torch.float32:
         params.tol_stat = params.tol_eq = params.tol_ineq = 1e-4
