@@ -1,4 +1,4 @@
-// make_admm_problem(n_batch, horizon, n_x, n_u, n_c, n_h, float32, cuda,
+// make_admm_problem(n_batch, horizon, n_x, n_u, n_c, n_h, n_h_K, float32, cuda,
 // device): an AdmmProblem handle from MakeAdmmCpu / MakeAdmmCuda.
 // admm_batch(params, prob, stream): Admm on the handle's arrays, which nothing
 // reallocates. AdmmParameters is bocqp::AdmmParameters<double>, converted to
@@ -27,7 +27,7 @@ using Params = AdmmParameters<double>;
 template <class T, class F>
 void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     const size_t N = p.n_batch, H = p.horizon, nx = p.n_x, nu = p.n_u,
-                 nh = p.n_h, nc = p.n_c, ne = p.n_u + p.n_h;
+                 nh = p.n_h, nh_K = p.n_h_K, nc = p.n_c;
     // Problem
     f("A", p.A, {N, H, nx, nx});
     f("B", p.B, {N, H, nx, nu});
@@ -40,6 +40,8 @@ void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     f("C", p.C, {N, H, nh, nx});
     f("D", p.D, {N, H, nh, nu});
     f("d", p.d, {N, H, nh});
+    f("C_K", p.C_K, {N, nh_K, nx});
+    f("d_K", p.d_K, {N, nh_K});
     f("M", p.M, {N, H + 1, nc, nx});
     f("N", p.N, {N, H, nc, nu});
     f("n", p.n, {N, H + 1, nc});
@@ -50,12 +52,14 @@ void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     f("u", p.u, {N, H, nu});
     f("mu", p.mu, {N, H + 1, nx});
     f("nu", p.nu, {N, H, nh});
+    f("nu_K", p.nu_K, {N, nh_K});
     f("ksi", p.ksi, {N, H + 1, nc});
     f("z", p.z, {N, H + 1, nc});
     f("rho", p.rho, {N, H + 1, nc});
     f("rho_bar", p.rho_bar, {N});
-    f("r_prim", p.r_prim, {N});
     f("r_dual", p.r_dual, {N});
+    f("r_prim_eq", p.r_prim_eq, {N});
+    f("r_prim_ineq", p.r_prim_ineq, {N});
     f("active", p.active, {N, H + 1, nc});
     f("iters", p.iters, {N});
     f("status", p.status, {N});
@@ -65,25 +69,14 @@ void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     f("Rc", p.Rc, {N, H, nu, nu});
     f("rc", p.rc, {N, H, nu});
     f("Sc", p.Sc, {N, H, nu, nx});
-    // Inner LQR
-    f("Ku", p.Ku, {N, H, nu, nx});
-    f("ku", p.ku, {N, H, nu});
-    f("P", p.P, {N, H + 1, nx, nx});
-    f("p", p.p, {N, H + 1, nx});
-    f("Knu", p.Knu, {N, H, nh, nx});
-    f("knu", p.knu, {N, H, nh});
-    f("PA", p.PA, {N, nx, nx});
-    f("PB", p.PB, {N, nx, nu});
-    f("lin", p.lin, {N, nx});
-    f("W", p.W, {N, ne, nx + 1});
-    f("Ws", p.Ws, {N, ne, nx + 1});
-    f("fac", p.fac, {N, H, ne, ne});
-    f("piv", p.piv, {N, H, ne});
+    // Inner LQR (see RiccatiFactors)
+    RiccatiFactorsFields(p.factors, N, H, nx, nu, nh, nh > 0 || nh_K > 0, f);
     // Previous iterates and scratch
     f("x_prev", p.x_prev, {N, H + 1, nx});
     f("u_prev", p.u_prev, {N, H, nu});
     f("mu_prev", p.mu_prev, {N, H + 1, nx});
     f("nu_prev", p.nu_prev, {N, H, nh});
+    f("nu_K_prev", p.nu_K_prev, {N, nh_K});
     f("z_prev", p.z_prev, {N, H + 1, nc});
     f("tmp", p.tmp, {N, H + 1, nc});
     f("stat_hess_x", p.stat_hess_x, {N, nx});
@@ -94,13 +87,14 @@ void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
 
 template <class T>
 nb::object Make(size_t n_batch, size_t horizon, size_t n_x, size_t n_u,
-                size_t n_c, size_t n_h, bool cuda, int device) {
+                size_t n_c, size_t n_h, size_t n_h_K, bool cuda, int device) {
     auto fields = [](AdmmProblemBatched<T>& p, auto&& f) { AdmmFields(p, f); };
     if (cuda) {
 #ifdef BOCQP_HAVE_CUDA
         return MakeHandle<AdmmProblemBatched, T>(
             [&] {
-                return MakeAdmmCuda<T>(n_batch, horizon, n_x, n_u, n_c, n_h);
+                return MakeAdmmCuda<T>(n_batch, horizon, n_x, n_u, n_c, n_h,
+                                       n_h_K);
             },
             &FreeAdmmCuda<T>, true, device, fields);
 #else
@@ -108,24 +102,23 @@ nb::object Make(size_t n_batch, size_t horizon, size_t n_x, size_t n_u,
 #endif
     }
     return MakeHandle<AdmmProblemBatched, T>(
-        [&] { return MakeAdmmCpu<T>(n_batch, horizon, n_x, n_u, n_c, n_h); },
+        [&] {
+            return MakeAdmmCpu<T>(n_batch, horizon, n_x, n_u, n_c, n_h, n_h_K);
+        },
         &FreeAdmmCpu<T>, false, 0, fields);
 }
 
 nb::object MakeAdmmProblemPy(size_t n_batch, size_t horizon, size_t n_x,
-                             size_t n_u, size_t n_c, size_t n_h, bool float32,
-                             bool cuda, int device) {
-    return float32
-               ? Make<float>(n_batch, horizon, n_x, n_u, n_c, n_h, cuda, device)
-               : Make<double>(n_batch, horizon, n_x, n_u, n_c, n_h, cuda,
-                              device);
+                             size_t n_u, size_t n_c, size_t n_h, size_t n_h_K,
+                             bool float32, bool cuda, int device) {
+    return float32 ? Make<float>(n_batch, horizon, n_x, n_u, n_c, n_h, n_h_K,
+                                 cuda, device)
+                   : Make<double>(n_batch, horizon, n_x, n_u, n_c, n_h, n_h_K,
+                                  cuda, device);
 }
 
 void Check(const Params& p) {
-    const int mode = static_cast<int>(p.lqr_mode),
-              strategy = static_cast<int>(p.rho_strategy);
-    if (mode < 0 || mode > 1)
-        throw std::invalid_argument("lqr_mode must be an LqrMode");
+    const int strategy = static_cast<int>(p.rho_strategy);
     if (strategy < 0 || strategy > 2)
         throw std::invalid_argument("rho_strategy must be a RhoStrategy");
     if (p.max_iter < 0 || p.check_convergence_every < 1 ||
@@ -149,8 +142,7 @@ template <class T>
 AdmmParameters<T> Cast(const Params& d) {
     AdmmParameters<T> p{};
     p.riccati_gamma = T(d.riccati_gamma);
-    p.riccati_eps = T(d.riccati_eps);
-    p.lqr_mode = d.lqr_mode;
+    p.riccati_rank_tol = T(d.riccati_rank_tol);
     p.abs_tol = T(d.abs_tol);
     p.rel_tol = T(d.rel_tol);
     p.max_iter = d.max_iter;
@@ -198,10 +190,6 @@ void BindAdmm(nb::module_& m) {
         .value("SOLVED", AdmmStatus::kSolved)
         .value("MAX_ITER", AdmmStatus::kMaxIter)
         .value("FAILED", AdmmStatus::kFailed);
-    nb::enum_<LqrMode>(m, "LqrMode", nb::is_arithmetic(),
-                       "How the inner LQR is solved (bocqp::LqrMode).")
-        .value("FULL", LqrMode::kFull)
-        .value("CACHED", LqrMode::kCached);
     nb::enum_<RhoStrategy>(m, "RhoStrategy", nb::is_arithmetic(),
                            "Penalty adaptation (bocqp::RhoStrategy).")
         .value("FIXED", RhoStrategy::kFixed)
@@ -214,8 +202,7 @@ void BindAdmm(nb::module_& m) {
         "float64 and converted for float32 problems.")
         .def(nb::init<>())
         .def_rw("riccati_gamma", &Params::riccati_gamma)
-        .def_rw("riccati_eps", &Params::riccati_eps)
-        .def_rw("lqr_mode", &Params::lqr_mode)
+        .def_rw("riccati_rank_tol", &Params::riccati_rank_tol)
         .def_rw("abs_tol", &Params::abs_tol)
         .def_rw("rel_tol", &Params::rel_tol)
         .def_rw("max_iter", &Params::max_iter)
@@ -239,7 +226,7 @@ void BindAdmm(nb::module_& m) {
         "Batched ADMM problem and state (bocqp::AdmmProblemBatched), built by "
         "MakeAdmmProblem. Every array is a torch tensor attribute viewing the "
         "C++ memory; fill it in place. Arrays with no elements (the equality "
-        "fields when n_h == 0, the rows when n_c == 0) are None.");
+        "fields when n_h (n_h_K) == 0, the rows when n_c == 0) are None.");
     DefCommon(cls);
     DefArrays(cls, [](auto& s, auto&& f) { AdmmFields(s, f); });
     cls.def_prop_ro("n_c", [](const AdmmHandle& h) {
@@ -248,7 +235,7 @@ void BindAdmm(nb::module_& m) {
 
     m.def("make_admm_problem", &MakeAdmmProblemPy, nb::arg("n_batch"),
           nb::arg("horizon"), nb::arg("n_x"), nb::arg("n_u"), nb::arg("n_c"),
-          nb::arg("n_h"), nb::arg("float32"), nb::arg("cuda"),
+          nb::arg("n_h"), nb::arg("n_h_K"), nb::arg("float32"), nb::arg("cuda"),
           nb::arg("device"), "MakeAdmmCpu / MakeAdmmCuda.");
     m.def("admm_batch", &AdmmPy, nb::arg("params"), nb::arg("prob"),
           nb::arg("stream"), "Admm.");

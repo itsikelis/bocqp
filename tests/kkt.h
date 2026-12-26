@@ -1,9 +1,9 @@
-// KKT conditions of the solution stored in an AdmmProblem item (x, u and the
-// multipliers mu, nu, ksi), recomputed in double from the problem data, with
-// the Lagrangian of solver_math.tex:
+// KKT conditions of the solution stored in an AdmmProblem item
+// (x, u and the multipliers mu, nu, ksi), recomputed in double from the problem
+// data, with the Lagrangian of solver_math.tex:
 //
 //   L = sum_k cost_k + mu_{k+1}^T (A_k x_k + B_k u_k + b_k - x_{k+1})
-//       + nu_k^T (C_k x_k + D_k u_k + d_k)
+//       + nu_k^T (C_k x_k + D_k u_k + d_k) + nu_K^T (C_K x_H + d_K)
 //       + ksi_k^T (M_k x_k + N_k u_k + n_k)
 //
 // x_0 is fixed to 0, so there is no stationarity row for it. Host pointers.
@@ -26,7 +26,7 @@ namespace test {
 // All values are inf-norms over the item.
 struct Kkt {
     double dynamics;      // |x_0|, |A x_k + B u_k + b_k - x_{k+1}|
-    double equality;      // |C x + D u + d|
+    double equality;      // |C x + D u + d|, |C_K x_H + d_K|
     double bounds;        // violation of lb <= M x + N u + n <= ub
     double stationarity;  // |grad_dx L|, |grad_du L|
     double dual_sign;     // |ksi| on rows whose bound on that side is infinite
@@ -61,12 +61,13 @@ void AddMatTVec(const T* a, size_t rows, size_t cols, const T* x, double* out) {
 
 }  // namespace internal
 
-template <class T>
-Kkt ComputeKkt(const AdmmProblemItem<T>& p) {
+template <class T, template <class, bool> class Problem>
+Kkt ComputeKkt(const Problem<T, false>& p) {
     using internal::AbsMax;
     using internal::AddMatTVec;
     using internal::AddMatVec;
-    const size_t H = p.horizon, nx = p.n_x, nu = p.n_u, nh = p.n_h, nc = p.n_c;
+    const size_t H = p.horizon, nx = p.n_x, nu = p.n_u, nh = p.n_h, nc = p.n_c,
+                 nh_K = p.n_h_K;
 
     Kkt out{};
     for (size_t j = 0; j < (H + 1) * nx; ++j) AbsMax(&out.primal_scale, p.x[j]);
@@ -74,7 +75,7 @@ Kkt ComputeKkt(const AdmmProblemItem<T>& p) {
     for (size_t j = 0; j < (H + 1) * nc; ++j) AbsMax(&out.ksi_max, p.ksi[j]);
 
     // Primal feasibility.
-    std::vector<double> e(std::max({nx, nh, nc}));
+    std::vector<double> e(std::max({nx, nh, nh_K, nc}));
     for (size_t j = 0; j < nx; ++j) AbsMax(&out.dynamics, p.x[j]);
     for (size_t k = 0; k < H; ++k) {
         for (size_t j = 0; j < nx; ++j)
@@ -88,6 +89,9 @@ Kkt ComputeKkt(const AdmmProblemItem<T>& p) {
         AddMatVec(p.D + k * nh * nu, nh, nu, p.u + k * nu, e.data());
         for (size_t j = 0; j < nh; ++j) AbsMax(&out.equality, e[j]);
     }
+    for (size_t j = 0; j < nh_K; ++j) e[j] = p.d_K[j];
+    AddMatVec(p.C_K, nh_K, nx, p.x + H * nx, e.data());
+    for (size_t j = 0; j < nh_K; ++j) AbsMax(&out.equality, e[j]);
     for (size_t k = 0; k <= H && nc > 0; ++k) {
         for (size_t j = 0; j < nc; ++j) e[j] = p.n[k * nc + j];
         AddMatVec(p.M + k * nc * nx, nc, nx, p.x + k * nx, e.data());
@@ -128,7 +132,8 @@ Kkt ComputeKkt(const AdmmProblemItem<T>& p) {
         }
     };
     for (size_t k = 1; k <= H; ++k) {
-        // Q x + S^T u + q - mu_k + A^T mu_{k+1} + C^T nu + M^T ksi
+        // Q x + S^T u + q - mu_k + A^T mu_{k+1} + C^T nu + M^T ksi (+ C_K^T
+        // nu_K at H)
         std::fill_n(hess.begin(), nx, 0.0);
         AddMatVec(p.Q + k * nx * nx, nx, nx, p.x + k * nx, hess.data());
         for (size_t j = 0; j < nx; ++j) mult[j] = -p.mu[k * nx + j];
@@ -138,6 +143,8 @@ Kkt ComputeKkt(const AdmmProblemItem<T>& p) {
             AddMatTVec(p.A + k * nx * nx, nx, nx, p.mu + (k + 1) * nx,
                        mult.data());
             AddMatTVec(p.C + k * nh * nx, nh, nx, p.nu + k * nh, mult.data());
+        } else {
+            AddMatTVec(p.C_K, nh_K, nx, p.nu_K, mult.data());
         }
         accumulate(nx, p.q + k * nx);
     }
@@ -155,20 +162,20 @@ Kkt ComputeKkt(const AdmmProblemItem<T>& p) {
     return out;
 }
 
-// Slack on the solver tolerance: Admm stops on its own residual definitions
+// Slack on the solver tolerance: Admm stops on its own residuals
 // (solver_math.tex), which ComputeKkt measures slightly differently.
 constexpr double kKktSlack = 10.0;
 
-// Every KKT condition of the item that fails at the Admm tolerance `tol`
-// (abs_tol = rel_tol), one per line; empty if all hold. Primal conditions are
+// Every KKT condition of the item that fails at the solver tolerance `tol`
+// (absolute = relative), one per line; empty if all hold. Primal conditions are
 // relative to primal_scale, stationarity to dual_scale, complementarity also to
 // |ksi|. Dynamics and equalities are not exact: Admm relaxes x, u against
 // the previous iterate, starting from the warm start, which need not satisfy
 // them, so their violation decays like |1 - alpha|^iters. The dual signs hold
 // up to rounding: on a side with an infinite bound the z projection does not
 // clip, so the ksi update cancels to zero.
-template <class T>
-std::string KktViolations(const AdmmProblemItem<T>& p, double tol) {
+template <class T, template <class, bool> class Problem>
+std::string KktViolations(const Problem<T, false>& p, double tol) {
     const Kkt k = ComputeKkt(p);
     const double primal = kKktSlack * tol * (1.0 + k.primal_scale),
                  dual = kKktSlack * tol * (1.0 + k.dual_scale),

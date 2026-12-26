@@ -9,22 +9,13 @@
 
 namespace bocqp {
 
-// fmax / fmin: a NaN argument is ignored.
+// fmax: a NaN argument is ignored.
 template <class T>
 BOCQP_HD T Max(T a, T b) {
 #ifdef __CUDA_ARCH__
     return fmax(a, b);
 #else
     return std::fmax(a, b);
-#endif
-}
-
-template <class T>
-BOCQP_HD T Min(T a, T b) {
-#ifdef __CUDA_ARCH__
-    return fmin(a, b);
-#else
-    return std::fmin(a, b);
 #endif
 }
 

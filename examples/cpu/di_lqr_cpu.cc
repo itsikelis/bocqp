@@ -57,11 +57,11 @@ int main() {
         b[i * horizon * n_x + 1] = A0[2] * x0i[0] + A0[3] * x0i[1];
     }
 
-    // Backward then forward pass; the batch items are split over the OpenMP
+    // Factorize, then solve; the batch items are split over the OpenMP
     // threads. The solution is written to lqr.x, lqr.u, lqr.mu.
     const auto t0 = std::chrono::steady_clock::now();
-    bocqp::RiccatiBackwardBatch(lqr);
-    bocqp::RiccatiForwardBatch(lqr);
+    bocqp::RiccatiFactorizeBatch(lqr);
+    bocqp::RiccatiSolveBatch(lqr);
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)
                           .count();

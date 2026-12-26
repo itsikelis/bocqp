@@ -3,10 +3,10 @@
 // Helpers shared by the Riccati and ADMM bindings.
 //
 // The bindings follow the C++ examples: a factory (MakeRiccatiCpu/Cuda,
-// MakeAdmmCpu/Cuda) allocates every array once, and the solve functions take
-// the resulting struct and allocate nothing. On the Python side the struct is
-// a Handle object. Its attributes are torch tensors that view the C++ arrays.
-// They are built once, at creation, and are filled in place
+// MakeAdmmCpu/Cuda) allocates every array once, and the solve
+// functions take the resulting struct and allocate nothing. On the Python side
+// the struct is a Handle object. Its attributes are torch tensors that view the
+// C++ arrays. They are built once, at creation, and are filled in place
 // (prob.A[...] = ...). The arrays are freed when the handle and every view of
 // it are gone.
 // Python.h has to precede the standard headers.
@@ -63,8 +63,8 @@ class DeviceGuard {
 #endif
 
 // The arrays of one factory-built struct S<T> (RiccatiBatch or
-// AdmmProblemBatched), owned by a capsule that frees them with the matching
-// Free function. The handle and every tensor view hold that capsule.
+// AdmmProblemBatched), owned by a capsule that frees them with the
+// matching Free function. The handle and every tensor view hold that capsule.
 template <class S>
 struct Owned {
     S s;
@@ -92,6 +92,32 @@ nb::capsule OwnArrays(Owned<S>* o) {
 #endif
         delete owned;
     });
+}
+
+// Every array of a RiccatiFactors with its name and shape, as "factors_...".
+template <class T, class F>
+void RiccatiFactorsFields(RiccatiFactors<T>& s, size_t N, size_t H, size_t nx,
+                          size_t nu, size_t nh, bool has_eq, F&& f) {
+    const size_t nux = nu + nx, ns = nx + nh;
+    f("factors_fac", s.fac, {N, H + 1, nux, nux});
+    f("factors_l", s.l, {N, H, nu});
+    f("factors_p", s.p, {N, H + 1, nx});
+    f("factors_Qd", s.Qd, {N, H, nu, nu});
+    f("factors_Ld", s.Ld, {N, H, ns, nu});
+    f("factors_perm", s.perm, {N, H, ns});
+    f("factors_rho", s.rho, {N, H});
+    f("factors_Ky", s.Ky, {N, H, nu, nx});
+    f("factors_uy", s.uy, {N, H, nu});
+    f("factors_Hc", s.Hc, {N, H + 1, nx, nx});
+    f("factors_h", s.h, {N, H + 1, nx});
+    f("factors_m", s.m, {N, H + 1});
+    f("factors_P", s.P, {N, H + 1, nx, nx});
+    f("factors_Acl", s.Acl, {N, H, nx, nx});
+    f("factors_Pb", s.Pb, {N, H, nx});
+    f("factors_eta", s.eta, {N, H + 1, nx});
+    f("factors_vs", s.vs, {N, H, ns});
+    f("factors_work", s.work,
+      {N, RiccatiFactors<T>::WorkSize(nx, nu, nh, has_eq)});
 }
 
 // Python object for a factory-built struct template S (RiccatiBatch or
@@ -199,6 +225,9 @@ void DefCommon(nb::class_<Handle<S>>& cls) {
         .def_prop_ro(
             "n_h",
             [](const H& h) { return h.Visit([](auto& s) { return s.n_h; }); })
+        .def_prop_ro(
+            "n_h_K",
+            [](const H& h) { return h.Visit([](auto& s) { return s.n_h_K; }); })
         .def_prop_ro("is_cuda", [](const H& h) { return h.IsCuda(); })
         .def_prop_ro("device_index",
                      [](const H& h) { return h.IsCuda() ? h.Device() : -1; })

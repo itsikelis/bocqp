@@ -99,11 +99,11 @@ int main() {
     Upload(lqr.r, r);
     Upload(lqr.S, S);
 
-    // Backward then forward pass, one GPU thread block per batch item, on the
+    // Factorize, then solve, one GPU thread block per batch item, on the
     // default stream.
     const auto t0 = std::chrono::steady_clock::now();
-    bocqp::RiccatiBackwardBatch(lqr, /*stream=*/nullptr);
-    bocqp::RiccatiForwardBatch(lqr, /*stream=*/nullptr);
+    bocqp::RiccatiFactorizeBatch(lqr, /*stream=*/nullptr);
+    bocqp::RiccatiSolveBatch(lqr, /*stream=*/nullptr);
     CUDA_CHECK(cudaDeviceSynchronize());
     const double ms = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - t0)

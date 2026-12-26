@@ -24,7 +24,12 @@ if(Eigen3_VERSION VERSION_LESS 3.4)
   message(FATAL_ERROR "Eigen 3.4 or newer is required, found ${Eigen3_VERSION}")
 endif()
 
-add_library(bocqp_cpu STATIC src/cpu/riccati_cpu.cc src/cpu/admm_cpu.cc)
+add_library(
+  bocqp_cpu
+  STATIC
+  src/cpu/riccati_cpu.cc
+  src/cpu/admm_cpu.cc
+)
 target_include_directories(bocqp_cpu PUBLIC include PRIVATE src)
 target_link_libraries(bocqp_cpu PRIVATE OpenMP::OpenMP_CXX Eigen3::Eigen)
 # Parallelism is over the batch; keep Eigen itself single-threaded.
@@ -41,9 +46,20 @@ if(BOCQP_ENABLE_CUDA)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
-  add_library(bocqp_cuda STATIC src/cuda/riccati_cuda.cu src/cuda/admm_cuda.cu)
+  add_library(
+    bocqp_cuda
+    STATIC
+    src/cuda/riccati_cuda.cu
+    src/cuda/admm_cuda.cu
+  )
   target_include_directories(bocqp_cuda PUBLIC include PRIVATE src)
   set_target_properties(bocqp_cuda PROPERTIES CUDA_STANDARD 17)
+  # Without a cap the solver kernels use up to 255 registers, which leaves few
+  # threads per batch item (see ThreadsPerItem) and costs up to 1.5x in time.
+  target_compile_options(
+    bocqp_cuda
+    PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-maxrregcount=128>
+  )
   target_link_libraries(bocqp_cuda PUBLIC CUDA::cudart_static)
   # Makes the public headers declare the *Cuda functions.
   target_compile_definitions(bocqp_cuda PUBLIC BOCQP_HAVE_CUDA)

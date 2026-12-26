@@ -7,7 +7,7 @@
 
 namespace bocqp {
 
-// Batched ADMM for the inequality-constrained LQR (solver_math.tex, Sec. 2).
+// Batched ADMM for the inequality-constrained LQR.
 // Each iteration solves the LQR with the augmented matrices (Q_c, q_c, R_c,
 // r_c, S_c) using the Riccati recursion; with n_h > 0 it is the
 // equality-constrained recursion for C, D, d (same requirements as Riccati,
@@ -22,25 +22,21 @@ enum class AdmmStatus : int32_t {
 
 enum class RhoStrategy : int { kFixed = 0, kResidualBalancing = 1, kOsqp = 2 };
 
-// How the inner LQR is solved at each iteration. Full: complete Riccati
-// recursion. Cached: factorize only when the augmented quadratic cost changes
-// (for ADMM, when rho changes), otherwise only recompute the linear terms
-// (p, ku) with the stored stage factors.
-enum class LqrMode : int { kFull = 0, kCached = 1 };
-
 template <class T>
 struct AdmmParameters {
     // Riccati Solver Parameters //
-    // Tikhonov regularization on R'
+    // Extra proximal weight on u, added to R' by the Riccati recursion. Like
+    // sigma, it changes the iterates, not the solution.
     T riccati_gamma = T(0);
-    // dual regularization of the extended KKT system (in the equality
-    // constrained version)
-    T riccati_eps = T(0);
-    LqrMode lqr_mode = LqrMode::kCached;
+    // Rank tolerance of the equality constraints (see Riccati::rank_tol)
+    T riccati_rank_tol = T(0);
 
     // Tolerances
-    T abs_tol = T(1e-4);     // Absoulute stopping tolerance
-    T rel_tol = T(1e-4);     // Relative stopping tolerance
+    // An item is solved when every residual is at most abs_tol + rel_tol x its
+    // scale: the largest term of the stationarity rows for r_dual, the largest
+    // of |x|, |u| for r_prim_eq and of |M x + N u|, |z| for r_prim_ineq.
+    T abs_tol = T(1e-4);
+    T rel_tol = T(1e-4);
     int max_iter = 4000;     // Max. QP solver iterations
     T active_tol = T(1e-8);  // |ksi| above which a row at its bound is
                              // reported active
@@ -80,8 +76,9 @@ struct AdmmProblem {
     size_t horizon;
     size_t n_x;
     size_t n_u;
-    size_t n_h = 0;  // 0, or 1 <= n_h <= n_u
-    size_t n_c;      // rows per stage (may be 0)
+    size_t n_h = 0;    // at most n_x + n_u, see Riccati
+    size_t n_h_K = 0;  // terminal equalities, at most n_x
+    size_t n_c;        // rows per stage (may be 0)
 
     // Problem Matrices //
     // LQR with optional stage equalities (same fields as Riccati) and the stage
@@ -104,6 +101,10 @@ struct AdmmProblem {
     T* C = nullptr;  // [n_batch, horizon, n_h, n_x]
     T* D = nullptr;  // [n_batch, horizon, n_h, n_u]
     T* d = nullptr;  // [n_batch, horizon, n_h]
+    // Optional terminal equalities C_K x + d_K = 0, only read when n_h_K > 0;
+    // n_h_K = 0 and nullptrs when absent.
+    T* C_K = nullptr;  // [n_batch, n_h_K, n_x]
+    T* d_K = nullptr;  // [n_batch, n_h_K]
     // Stage inequalities
     T* M;   // [n_batch, horizon+1, n_c, n_x]
     T* N;   // [n_batch, horizon, n_c, n_u]
@@ -112,15 +113,16 @@ struct AdmmProblem {
     T* ub;  // [n_batch, horizon+1, n_c]
 
     // Solution //
-    // Primal-dual result of the QP. x, u, mu, nu, ksi are also read on
+    // Primal-dual result of the QP. x, u, mu, nu, nu_K, ksi are also read on
     // entry (warm start).
     T* x;   // [n_batch, horizon+1, n_x]
     T* u;   // [n_batch, horizon, n_u]
     T* mu;  // [n_batch, horizon+1, n_x] dynamics multipliers
-    // Equality multipliers, only with the stage equalities; nullptr otherwise.
-    T* nu = nullptr;  // [n_batch, horizon, n_h]
-    T* ksi;           // [n_batch, horizon+1, n_c] signed multiplier (> 0 pushes
-                      // on ub, < 0 on lb)
+    // Equality multipliers, only with the equalities; nullptr otherwise.
+    T* nu = nullptr;    // [n_batch, horizon, n_h]
+    T* nu_K = nullptr;  // [n_batch, n_h_K]
+    T* ksi;  // [n_batch, horizon+1, n_c] signed multiplier (> 0 pushes
+             // on ub, < 0 on lb)
     T* z;  // [n_batch, horizon+1, n_c] slack, in the shifted space lb - n <= z
            // <= ub - n
 
@@ -129,9 +131,10 @@ struct AdmmProblem {
     T* rho_bar;  // [n_batch] scalar penalty; <= 0 on entry means "use
                  // params.rho_init"
 
-    // Residuals
-    T* r_prim;  // [n_batch] last primal residual (inf-norm)
-    T* r_dual;  // [n_batch] last dual residual (inf-norm)
+    // Residuals at the last check (inf-norms)
+    T* r_dual;       // [n_batch] stationarity
+    T* r_prim_eq;    // [n_batch] dynamics and equalities
+    T* r_prim_ineq;  // [n_batch] inequalities, |M x + N u - z|
 
     // Logging
     int8_t* active;   // [n_batch, horizon+1, n_c] +1 upper-active, -1
@@ -146,32 +149,21 @@ struct AdmmProblem {
     T* rc;  // [n_batch, horizon, n_u]
     T* Sc;  // [n_batch, horizon, n_u, n_x]
 
-    // Inner LQR outputs and state (see Riccati). P, Ku and fac are kept between
-    // iterations for LqrMode::kCached.
-    T* Ku;             // [n_batch, horizon, n_u, n_x]
-    T* ku;             // [n_batch, horizon, n_u]
-    T* P;              // [n_batch, horizon+1, n_x, n_x]
-    T* p;              // [n_batch, horizon+1, n_x]
-    T* Knu = nullptr;  // [n_batch, horizon, n_h, n_x]
-    T* knu = nullptr;  // [n_batch, horizon, n_h]
-    T* PA;             // [n_batch, n_x, n_x]
-    T* PB;             // [n_batch, n_x, n_u]
-    T* lin;            // [n_batch, n_x]
-    T* W;              // [n_batch, n_u+n_h, n_x+1]
-    T* Ws;             // [n_batch, n_u+n_h, n_x+1]
-    T* fac;            // [n_batch, horizon, n_u+n_h, n_u+n_h]
-    int* piv;          // [n_batch, horizon, n_u+n_h]
+    // Inner LQR (see Riccati). The factors are kept between iterations: the
+    // factorization is only recomputed when rho changes.
+    RiccatiFactors<T> factors;
 
-    T* x_prev;   // [n_batch, horizon+1, n_x]
-    T* u_prev;   // [n_batch, horizon, n_u]
-    T* mu_prev;  // [n_batch, horizon+1, n_x]
-    T* nu_prev;  // [n_batch, horizon, n_h]
-    T* z_prev;   // [n_batch, horizon+1, n_c]
-    T* tmp;      // [n_batch, horizon+1, n_c] scratch, one value per
-                 // constraint row. Carries nothing between steps: each step
-                 // writes it before reading it (ksi - rho z for the linear
-                 // augmented terms, M x + N u for the z update and the
-                 // residuals).
+    T* x_prev;     // [n_batch, horizon+1, n_x]
+    T* u_prev;     // [n_batch, horizon, n_u]
+    T* mu_prev;    // [n_batch, horizon+1, n_x]
+    T* nu_prev;    // [n_batch, horizon, n_h]
+    T* nu_K_prev;  // [n_batch, n_h_K]
+    T* z_prev;     // [n_batch, horizon+1, n_c]
+    T* tmp;        // [n_batch, horizon+1, n_c] scratch, one value per
+                   // constraint row. Carries nothing between steps: each step
+                   // writes it before reading it (ksi - rho z for the linear
+                   // augmented terms, M x + N u for the z update and the
+                   // residuals).
     // Stationarity terms of one stage, rewritten at every stage of every
     // convergence check: H x = stat_hess, A^T y = stat_mult, for the state rows
     // (n_x) and the control rows (n_u) of the KKT gradient H x + q + A^T y.
@@ -183,7 +175,6 @@ struct AdmmProblem {
     // View of batch item i.
     BOCQP_HD AdmmProblem<T, false> Item(size_t i) const {
         const size_t H = horizon;
-        const size_t n_ext = n_u + n_h;
 
         AdmmProblem<T, false> s{};
         s.n_batch = 1;
@@ -201,9 +192,12 @@ struct AdmmProblem {
         s.r = r + i * H * n_u;
         s.S = S + i * H * n_u * n_x;
         s.n_h = n_h;
-        s.C = C + i * H * n_h * n_x;
-        s.D = D + i * H * n_h * n_u;
-        s.d = d + i * H * n_h;
+        s.n_h_K = n_h_K;
+        s.C = OffsetPtr(C, i * H * n_h * n_x);
+        s.D = OffsetPtr(D, i * H * n_h * n_u);
+        s.d = OffsetPtr(d, i * H * n_h);
+        s.C_K = OffsetPtr(C_K, i * n_h_K * n_x);
+        s.d_K = OffsetPtr(d_K, i * n_h_K);
         s.M = M + i * (H + 1) * n_c * n_x;
         s.N = N + i * H * n_c * n_u;
         s.n = n + i * (H + 1) * n_c;
@@ -214,7 +208,8 @@ struct AdmmProblem {
         s.x = x + i * (H + 1) * n_x;
         s.u = u + i * H * n_u;
         s.mu = mu + i * (H + 1) * n_x;
-        s.nu = nu + i * H * n_h;
+        s.nu = OffsetPtr(nu, i * H * n_h);
+        s.nu_K = OffsetPtr(nu_K, i * n_h_K);
         s.ksi = ksi + i * (H + 1) * n_c;
         s.z = z + i * (H + 1) * n_c;
 
@@ -223,8 +218,9 @@ struct AdmmProblem {
         s.rho_bar = rho_bar + i;
 
         // Residuals
-        s.r_prim = r_prim + i;
         s.r_dual = r_dual + i;
+        s.r_prim_eq = r_prim_eq + i;
+        s.r_prim_ineq = r_prim_ineq + i;
 
         // Logs
         s.active = active + i * (H + 1) * n_c;
@@ -238,24 +234,13 @@ struct AdmmProblem {
         s.rc = rc + i * H * n_u;
         s.Sc = Sc + i * H * n_u * n_x;
 
-        s.Ku = Ku + i * H * n_u * n_x;
-        s.ku = ku + i * H * n_u;
-        s.P = P + i * (H + 1) * n_x * n_x;
-        s.p = p + i * (H + 1) * n_x;
-        s.Knu = Knu + i * H * n_h * n_x;
-        s.knu = knu + i * H * n_h;
-        s.PA = PA + i * n_x * n_x;
-        s.PB = PB + i * n_x * n_u;
-        s.lin = lin + i * n_x;
-        s.W = W + i * n_ext * (n_x + 1);
-        s.Ws = Ws + i * n_ext * (n_x + 1);
-        s.fac = fac + i * H * n_ext * n_ext;
-        s.piv = piv + i * H * n_ext;
+        s.factors = factors.Item(i, H, n_x, n_u, n_h);
 
         s.x_prev = x_prev + i * (H + 1) * n_x;
         s.u_prev = u_prev + i * H * n_u;
         s.mu_prev = mu_prev + i * (H + 1) * n_x;
         s.nu_prev = nu_prev + i * H * n_h;
+        s.nu_K_prev = OffsetPtr(nu_K_prev, i * n_h_K);
         s.z_prev = z_prev + i * (H + 1) * n_c;
         s.tmp = tmp + i * (H + 1) * n_c;
         s.stat_hess_x = stat_hess_x + i * n_x;
@@ -279,7 +264,7 @@ using AdmmProblemItem = AdmmProblem<T, false>;
 template <class T, class F>
 void ForEachAdmmArray(AdmmProblemBatched<T>& p, F&& f) {
     const size_t N = p.n_batch, H = p.horizon, nx = p.n_x, nu = p.n_u,
-                 nh = p.n_h, nc = p.n_c, ne = p.n_u + p.n_h;
+                 nh = p.n_h, nh_K = p.n_h_K, nc = p.n_c;
     // Problem
     f(p.A, N * H * nx * nx);
     f(p.B, N * H * nx * nu);
@@ -292,6 +277,8 @@ void ForEachAdmmArray(AdmmProblemBatched<T>& p, F&& f) {
     f(p.C, N * H * nh * nx);
     f(p.D, N * H * nh * nu);
     f(p.d, N * H * nh);
+    f(p.C_K, N * nh_K * nx);
+    f(p.d_K, N * nh_K);
     f(p.M, N * (H + 1) * nc * nx);
     f(p.N, N * H * nc * nu);
     f(p.n, N * (H + 1) * nc);
@@ -302,12 +289,14 @@ void ForEachAdmmArray(AdmmProblemBatched<T>& p, F&& f) {
     f(p.u, N * H * nu);
     f(p.mu, N * (H + 1) * nx);
     f(p.nu, N * H * nh);
+    f(p.nu_K, N * nh_K);
     f(p.ksi, N * (H + 1) * nc);
     f(p.z, N * (H + 1) * nc);
     f(p.rho, N * (H + 1) * nc);
     f(p.rho_bar, N);
-    f(p.r_prim, N);
     f(p.r_dual, N);
+    f(p.r_prim_eq, N);
+    f(p.r_prim_ineq, N);
     f(p.active, N * (H + 1) * nc);
     f(p.iters, N);
     f(p.status, N);
@@ -318,24 +307,13 @@ void ForEachAdmmArray(AdmmProblemBatched<T>& p, F&& f) {
     f(p.rc, N * H * nu);
     f(p.Sc, N * H * nu * nx);
     // Inner LQR
-    f(p.Ku, N * H * nu * nx);
-    f(p.ku, N * H * nu);
-    f(p.P, N * (H + 1) * nx * nx);
-    f(p.p, N * (H + 1) * nx);
-    f(p.Knu, N * H * nh * nx);
-    f(p.knu, N * H * nh);
-    f(p.PA, N * nx * nx);
-    f(p.PB, N * nx * nu);
-    f(p.lin, N * nx);
-    f(p.W, N * ne * (nx + 1));
-    f(p.Ws, N * ne * (nx + 1));
-    f(p.fac, N * H * ne * ne);
-    f(p.piv, N * H * ne);
+    ForEachFactorsArray(p.factors, N, H, nx, nu, nh, nh > 0 || nh_K > 0, f);
     // Previous iterates and scratch
     f(p.x_prev, N * (H + 1) * nx);
     f(p.u_prev, N * H * nu);
     f(p.mu_prev, N * (H + 1) * nx);
     f(p.nu_prev, N * H * nh);
+    f(p.nu_K_prev, N * nh_K);
     f(p.z_prev, N * (H + 1) * nc);
     f(p.tmp, N * (H + 1) * nc);
     f(p.stat_hess_x, N * nx);
@@ -343,22 +321,6 @@ void ForEachAdmmArray(AdmmProblemBatched<T>& p, F&& f) {
     f(p.stat_hess_u, N * nu);
     f(p.stat_mult_u, N * nu);
 }
-
-// Convergence measures of one ADMM iterate (all inf-norms, NaN -> inf):
-//   r_prim = |M x + N u - z|,  norm_p = max(|M x + N u|, |z|),
-//   r_dual = |H x + q + A^T y| (Stationarity::res),
-//   norm_d = max(|H x|, |q|, |A^T y|) (Stationarity::norm).
-template <class T>
-struct Residuals {
-    T r_prim, r_dual, norm_p, norm_d;
-};
-
-// Stationarity of the original QP at an ADMM iterate.
-template <class T>
-struct Stationarity {
-    T res;   // || H x + q + A^T y ||_inf
-    T norm;  // max(||H x||, ||q||, ||A^T y||)_inf (OSQP-style normalizer)
-};
 
 // Generate a Riccati object with the augmented ADMM buffers
 template <class T, bool is_batched>
@@ -370,8 +332,9 @@ BOCQP_HD Riccati<T, is_batched> MakeRiccati(
     r.n_x = prob.n_x;
     r.n_u = prob.n_u;
     r.n_h = prob.n_h;
+    r.n_h_K = prob.n_h_K;
     r.gamma = params.riccati_gamma;
-    r.eps = params.riccati_eps;
+    r.rank_tol = params.riccati_rank_tol;
 
     r.A = prob.A;
     r.B = prob.B;
@@ -383,25 +346,16 @@ BOCQP_HD Riccati<T, is_batched> MakeRiccati(
     r.S = prob.Sc;
     r.C = prob.C;
     r.D = prob.D;
+    r.C_K = prob.C_K;
     r.d = prob.d;
+    r.d_K = prob.d_K;
 
     r.x = prob.x;
     r.u = prob.u;
     r.mu = prob.mu;
     r.nu = prob.nu;
-    r.Ku = prob.Ku;
-    r.ku = prob.ku;
-    r.P = prob.P;
-    r.p = prob.p;
-    r.Knu = prob.Knu;
-    r.knu = prob.knu;
-    r.PA = prob.PA;
-    r.PB = prob.PB;
-    r.lin = prob.lin;
-    r.W = prob.W;
-    r.Ws = prob.Ws;
-    r.fac = prob.fac;
-    r.piv = prob.piv;
+    r.nu_K = prob.nu_K;
+    r.factors = prob.factors;
 
     return r;
 }
@@ -412,11 +366,13 @@ void Admm(const AdmmParameters<T>&, const AdmmProblemBatched<T>&);
 
 // Allocates (zero-initialized) every array of an AdmmProblem in host memory;
 // the user then fills the problem fields. The zeros are a cold start. n_h > 0
-// adds the stage equality fields. Throws std::invalid_argument if n_h > n_u.
-// Release with FreeAdmmCpu, once.
+// adds the stage equality fields, n_h_K > 0 the terminal ones. Throws
+// std::invalid_argument if n_h > n_x + n_u or n_h_K > n_x. Release with
+// FreeAdmmCpu, once.
 template <class T>
 AdmmProblemBatched<T> MakeAdmmCpu(size_t n_batch, size_t horizon, size_t n_x,
-                                  size_t n_u, size_t n_c, size_t n_h = 0);
+                                  size_t n_u, size_t n_c, size_t n_h = 0,
+                                  size_t n_h_K = 0);
 // Frees the arrays of an object from MakeAdmmCpu and sets them to nullptr.
 template <class T>
 void FreeAdmmCpu(AdmmProblemBatched<T>& p);
@@ -432,7 +388,8 @@ void Admm(const AdmmParameters<T>&, const AdmmProblemBatched<T>&,
 // with cudaMemcpy.
 template <class T>
 AdmmProblemBatched<T> MakeAdmmCuda(size_t n_batch, size_t horizon, size_t n_x,
-                                   size_t n_u, size_t n_c, size_t n_h = 0);
+                                   size_t n_u, size_t n_c, size_t n_h = 0,
+                                   size_t n_h_K = 0);
 template <class T>
 void FreeAdmmCuda(AdmmProblemBatched<T>& p);
 #endif

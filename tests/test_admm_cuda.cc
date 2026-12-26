@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 
+#include "tests/admm_helpers.h"
 #include "tests/cases.h"
 #include "tests/kkt.h"
 #include "tests/random_problem.h"
@@ -48,6 +49,31 @@ void CopyToHost(U* host, const U* device, size_t size) {
         "cudaMemcpy");
 }
 
+// Copies `size` elements of host memory into device memory.
+template <class U>
+void CopyToDevice(U* device, const U* host, size_t size) {
+    if (size == 0) return;
+    CudaCheck(
+        cudaMemcpy(device, host, size * sizeof(U), cudaMemcpyHostToDevice),
+        "cudaMemcpy");
+}
+
+// Copies the solution, r_prim_eq and the status of a device problem into a host
+// problem of the same dimensions.
+template <class T>
+void DownloadSolution(const AdmmProblemBatched<T>& host,
+                      const AdmmProblemBatched<T>& prob) {
+    const size_t N = prob.n_batch, H = prob.horizon;
+    CopyToHost(host.x, prob.x, N * (H + 1) * prob.n_x);
+    CopyToHost(host.u, prob.u, N * H * prob.n_u);
+    CopyToHost(host.mu, prob.mu, N * (H + 1) * prob.n_x);
+    CopyToHost(host.nu, prob.nu, N * H * prob.n_h);
+    CopyToHost(host.nu_K, prob.nu_K, N * prob.n_h_K);
+    CopyToHost(host.ksi, prob.ksi, N * (H + 1) * prob.n_c);
+    CopyToHost(host.r_prim_eq, prob.r_prim_eq, N);
+    CopyToHost(host.status, prob.status, N);
+}
+
 TEST_CASE_TEMPLATE("Admm CUDA vs OSQP", T, float, double) {
     if (!HaveCudaDevice()) {
         MESSAGE("no CUDA device, skipped");
@@ -59,8 +85,7 @@ TEST_CASE_TEMPLATE("Admm CUDA vs OSQP", T, float, double) {
         const size_t N = dims.n_batch, H = dims.horizon, n_x = dims.n_x,
                      n_u = dims.n_u;
 
-        AdmmProblemBatched<T> prob = MakeRandomAdmmCuda<T>(
-            N, H, n_x, n_u, dims.n_h, dims.n_c, /*seed=*/c);
+        AdmmProblemBatched<T> prob = MakeRandomAdmmCuda<T>(dims, /*seed=*/c);
         Admm(TestParameters<T>(), prob, /*stream=*/nullptr);
         CudaCheck(cudaDeviceSynchronize(), "Admm");
         const std::vector<T> x = Download(prob.x, N * (H + 1) * n_x),
@@ -69,8 +94,7 @@ TEST_CASE_TEMPLATE("Admm CUDA vs OSQP", T, float, double) {
         FreeAdmmCuda(prob);
 
         // Same seed: the host copy of the batch the GPU solved.
-        AdmmProblemBatched<T> host = MakeRandomAdmmCpu<T>(
-            N, H, n_x, n_u, dims.n_h, dims.n_c, /*seed=*/c);
+        AdmmProblemBatched<T> host = MakeRandomAdmmCpu<T>(dims, /*seed=*/c);
         // OSQP stops at the same tolerance as Admm, without polishing.
         const OsqpSolution ref =
             SolveOsqp(host, Tolerance<T>::kSolver, /*polishing=*/false);
@@ -98,22 +122,14 @@ TEST_CASE_TEMPLATE("Admm CUDA KKT", T, float, double) {
     for (size_t c = 0; c < kCases.size(); ++c) {
         const ProblemDims& dims = kCases[c];
         INFO(dims.ToString());
-        const size_t N = dims.n_batch, H = dims.horizon, n_x = dims.n_x,
-                     n_u = dims.n_u, n_h = dims.n_h, n_c = dims.n_c;
+        const size_t N = dims.n_batch;
 
-        AdmmProblemBatched<T> prob =
-            MakeRandomAdmmCuda<T>(N, H, n_x, n_u, n_h, n_c, /*seed=*/c);
+        AdmmProblemBatched<T> prob = MakeRandomAdmmCuda<T>(dims, /*seed=*/c);
         Admm(TestParameters<T>(), prob, /*stream=*/nullptr);
         CudaCheck(cudaDeviceSynchronize(), "Admm");
 
-        AdmmProblemBatched<T> host =
-            MakeRandomAdmmCpu<T>(N, H, n_x, n_u, n_h, n_c, /*seed=*/c);
-        CopyToHost(host.x, prob.x, N * (H + 1) * n_x);
-        CopyToHost(host.u, prob.u, N * H * n_u);
-        CopyToHost(host.mu, prob.mu, N * (H + 1) * n_x);
-        CopyToHost(host.nu, prob.nu, N * H * n_h);
-        CopyToHost(host.ksi, prob.ksi, N * (H + 1) * n_c);
-        CopyToHost(host.status, prob.status, N);
+        AdmmProblemBatched<T> host = MakeRandomAdmmCpu<T>(dims, /*seed=*/c);
+        DownloadSolution(host, prob);
         FreeAdmmCuda(prob);
 
         // The KKT conditions only hold at a converged iterate: items that
@@ -128,6 +144,57 @@ TEST_CASE_TEMPLATE("Admm CUDA KKT", T, float, double) {
                 KktViolations(host.Item(i), Tolerance<T>::kSolver);
             CHECK_MESSAGE(err.empty(), err);
         }
+        FreeAdmmCpu(host);
+    }
+}
+
+// As the CPU test of the same name.
+TEST_CASE_TEMPLATE("Admm CUDA infeasible start", T, float, double) {
+    if (!HaveCudaDevice()) {
+        MESSAGE("no CUDA device, skipped");
+        return;
+    }
+    for (size_t c = 0; c < kCases.size(); ++c) {
+        INFO(kCases[c].ToString());
+        const AdmmParameters<T> params = LooseParameters<T>();
+        AdmmProblemBatched<T> host = MakeRandomAdmmCpu<T>(kCases[c], c);
+        InfeasibleStart(host);
+        AdmmProblemBatched<T> prob = MakeRandomAdmmCuda<T>(kCases[c], c);
+        const size_t N = host.n_batch, H = host.horizon, n_x = host.n_x,
+                     n_u = host.n_u;
+        CopyToDevice(prob.Q, host.Q, N * (H + 1) * n_x * n_x);
+        CopyToDevice(prob.q, host.q, N * (H + 1) * n_x);
+        CopyToDevice(prob.R, host.R, N * H * n_u * n_u);
+        CopyToDevice(prob.r, host.r, N * H * n_u);
+        CopyToDevice(prob.S, host.S, N * H * n_u * n_x);
+        CopyToDevice(prob.x, host.x, N * (H + 1) * n_x);
+        CopyToDevice(prob.z, host.z, N * (H + 1) * host.n_c);
+        Admm(params, prob, /*stream=*/nullptr);
+        CudaCheck(cudaDeviceSynchronize(), "Admm");
+        DownloadSolution(host, prob);
+        FreeAdmmCuda(prob);
+        CheckEqualities(host, params);
+        FreeAdmmCpu(host);
+    }
+}
+
+// As the CPU test of the same name.
+TEST_CASE_TEMPLATE("Admm CUDA riccati_gamma", T, float, double) {
+    if (!HaveCudaDevice()) {
+        MESSAGE("no CUDA device, skipped");
+        return;
+    }
+    for (size_t c = 0; c < kCases.size(); ++c) {
+        INFO(kCases[c].ToString());
+        AdmmParameters<T> params = TestParameters<T>();
+        params.riccati_gamma = T(0.1);
+        AdmmProblemBatched<T> prob = MakeRandomAdmmCuda<T>(kCases[c], c);
+        Admm(params, prob, /*stream=*/nullptr);
+        CudaCheck(cudaDeviceSynchronize(), "Admm");
+        AdmmProblemBatched<T> host = MakeRandomAdmmCpu<T>(kCases[c], c);
+        DownloadSolution(host, prob);
+        FreeAdmmCuda(prob);
+        CheckSolved(host, Tolerance<T>::kSolver);
         FreeAdmmCpu(host);
     }
 }

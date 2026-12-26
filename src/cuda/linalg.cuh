@@ -6,134 +6,228 @@
 // Matrices are row-major with an explicit leading dimension.
 #include <cuda_runtime.h>
 
+#include "common/riccati_util.h"
+
 namespace bocqp {
 namespace cuda {
 namespace la {
 
-// C (m x n) = [C +] op(A) (m x k) * op(B) (k x n); C must not alias A or B.
-template <bool trans_a, bool trans_b, class T>
-__device__ void Gemm(int m, int n, int k, const T* A, int lda, const T* B,
-                     int ldb, T* C, int ldc, bool accumulate) {
-    for (int idx = threadIdx.x; idx < m * n; idx += blockDim.x) {
-        const int i = idx / n, j = idx % n;
-        T s = T(0);
-        for (int l = 0; l < k; ++l) {
-            const T a = trans_a ? A[l * lda + i] : A[i * lda + l];
-            const T b = trans_b ? B[j * ldb + l] : B[l * ldb + j];
-            s += a * b;
-        }
-        T& c = C[i * ldc + j];
-        c = accumulate ? c + s : s;
-    }
-    __syncthreads();
+// sum_i x[i inc_x] y[i inc_y], by the calling thread alone.
+template <class T>
+__device__ T Dot(int n, const T* x, int inc_x, const T* y, int inc_y) {
+    T s = T(0);
+    for (int i = 0; i < n; ++i) s += x[i * inc_x] * y[i * inc_y];
+    return s;
 }
 
-// In-place lower Cholesky A = L L^T (only the lower triangle is
-// referenced/updated).
+// X (n x nrhs) <- L^{-1} X; L lower triangular.
 template <class T>
-__device__ void CholFactor(T* A, int n, int ld) {
-    for (int j = 0; j < n; ++j) {
-        if (threadIdx.x == 0) A[j * ld + j] = sqrt(A[j * ld + j]);
-        __syncthreads();
-        const T d = A[j * ld + j];
-        for (int i = j + 1 + threadIdx.x; i < n; i += blockDim.x)
-            A[i * ld + j] /= d;
-        __syncthreads();
-        const int rem = n - j - 1;
-        for (int idx = threadIdx.x; idx < rem * rem; idx += blockDim.x) {
-            const int a = j + 1 + idx / rem, c = j + 1 + idx % rem;
-            if (c <= a) A[a * ld + c] -= A[a * ld + j] * A[c * ld + j];
-        }
-        __syncthreads();
-    }
-}
-
-// X (n x nrhs) <- (L L^T)^{-1} X using the factor from CholFactor.
-template <class T>
-__device__ void CholSolve(const T* L, int n, int ldl, T* X, int nrhs, int ldx) {
+__device__ void TrsmLower(const T* L, int n, int ldl, T* X, int nrhs, int ldx) {
     for (int col = threadIdx.x; col < nrhs; col += blockDim.x) {
-        for (int i = 0; i < n; ++i) {
-            T s = X[i * ldx + col];
-            for (int j = 0; j < i; ++j) s -= L[i * ldl + j] * X[j * ldx + col];
-            X[i * ldx + col] = s / L[i * ldl + i];
-        }
-        for (int i = n - 1; i >= 0; --i) {
-            T s = X[i * ldx + col];
-            for (int j = i + 1; j < n; ++j)
-                s -= L[j * ldl + i] * X[j * ldx + col];
-            X[i * ldx + col] = s / L[i * ldl + i];
-        }
+        T* x = X + col;
+        for (int i = 0; i < n; ++i)
+            x[i * ldx] =
+                (x[i * ldx] - Dot(i, L + i * ldl, 1, x, ldx)) / L[i * ldl + i];
     }
     __syncthreads();
 }
 
-// In-place LU with partial pivoting, P A = L U (unit-lower L below the
-// diagonal, U on and above). piv[j] is the row swapped with row j at step j; it
-// may live in global memory.
+// sum_i w[i] x[i inc_x] y[i inc_y], for an x with many zeros that the threads
+// of a warp mostly share. Tests kGroup entries of x at once: a branch after
+// every load would wait for each of them in turn.
 template <class T>
-__device__ void LuFactor(T* A, int n, int lda, int* piv) {
-    for (int j = 0; j < n; ++j) {
-        if (threadIdx.x == 0) {
-            int p = j;
-            T best = fabs(A[j * lda + j]);
-            for (int i = j + 1; i < n; ++i) {
-                const T v = fabs(A[i * lda + j]);
-                if (v > best) {
-                    best = v;
-                    p = i;
-                }
+__device__ T SparseDot(int n, const T* w, const T* x, int inc_x, const T* y,
+                       int inc_y) {
+    constexpr int kGroup = 16;
+    T s = T(0);
+    int i = 0;
+    for (; i + kGroup <= n; i += kGroup) {
+        T v[kGroup];
+        bool any = false;
+#pragma unroll
+        for (int l = 0; l < kGroup; ++l) {
+            v[l] = x[(i + l) * inc_x];
+            any |= v[l] != T(0);
+        }
+        if (!any) continue;
+#pragma unroll
+        for (int l = 0; l < kGroup; ++l)
+            s += (w ? v[l] * w[i + l] : v[l]) * y[(i + l) * inc_y];
+    }
+    for (; i < n; ++i)
+        s += (w ? x[i * inc_x] * w[i] : x[i * inc_x]) * y[i * inc_y];
+    return s;
+}
+
+// Entry (*a, *c), c <= a, number idx < n (n + 1) / 2 of a lower triangle of
+// size n: row a = n - 1 - r of the triangle is paired with row r or r - 1 to
+// rows of equal length. Consecutive idx are mostly consecutive in c.
+inline __device__ void LowerIndex(int idx, int n, int* a, int* c) {
+    const int width = n | 1, r = idx / width, q = idx % width;
+    if (q < n - r) {
+        *a = n - 1 - r;
+        *c = q;
+    } else {
+        *a = n % 2 == 0 ? r : r - 1;
+        *c = q - (n - r);
+    }
+}
+
+// As cpu::la::SemiCholFactor; block-uniform. The columns are eliminated in
+// blocks of kCholBlock. Before column n_strict the trailing block, the Schur
+// complement of the first n_strict columns, is copied to schur (symmetric,
+// [n - n_strict, n - n_strict]). work [(1 + kCholBlock) n] is scratch.
+template <class T>
+__device__ bool SemiCholFactor(T* A, int n, int ld, int n_strict, T* schur,
+                               T* work) {
+    const int tid = threadIdx.x, n_threads = blockDim.x;
+    const int n_schur = n - n_strict;
+    T* diag = work;
+    T* V = work + n;  // the current block of columns, transposed
+    for (int i = tid; i < n; i += n_threads) diag[i] = A[i * ld + i];
+    __syncthreads();
+    int j_end = 0;
+    for (int j_begin = 0; j_begin < n; j_begin = j_end) {
+        j_end = j_begin + static_cast<int>(kCholBlock);
+        if (j_begin < n_strict && j_end > n_strict) j_end = n_strict;
+        if (j_end > n) j_end = n;
+        if (j_begin == n_strict) {
+            for (int idx = tid; idx < n_schur * n_schur; idx += n_threads) {
+                const int a = idx / n_schur, c = idx % n_schur;
+                schur[idx] = A[(n_strict + (a > c ? a : c)) * ld + n_strict +
+                               (a > c ? c : a)];
             }
-            piv[j] = p;
+            __syncthreads();
+        }
+        if (tid == 0) {
+            T& p = A[j_begin * ld + j_begin];
+            p = CholPivot(p, diag[j_begin], j_begin >= n_strict);
         }
         __syncthreads();
-        const int p = piv[j];
+        // The diagonal is kept up to date, the other entries of the block only
+        // get the updates of its previous columns when their turn comes.
+        for (int j = j_begin; j < j_end; ++j) {
+            // A rejected entry of a previous column is NaN and has spread to
+            // the pivot of its row.
+            const T d = A[j * ld + j];
+            if (isnan(d)) return false;
+            for (int i = j + 1 + tid; i < n; i += n_threads) {
+                const T v = A[i * ld + j] -
+                            Dot(j - j_begin, A + j * ld + j_begin, 1, V + i, n);
+                T& r = A[i * ld + i];
+                const T l = j < n_strict
+                                ? v / d
+                                : SemiCholEntry(v, d, r, diag[i], diag[j]);
+                A[i * ld + j] = l;
+                V[(j - j_begin) * n + i] = l;
+                r -= l * l;
+                // The next pivot
+                if (i == j + 1 && i < j_end)
+                    r = CholPivot(r, diag[i], i >= n_strict);
+            }
+            __syncthreads();
+        }
+        // Trailing entries below the diagonal
+        const int rem = n - j_end - 1;
+        for (int idx = tid; idx < rem * (rem + 1) / 2; idx += n_threads) {
+            int a, c;
+            LowerIndex(idx, rem, &a, &c);
+            a += j_end + 1;
+            c += j_end;
+            A[a * ld + c] -=
+                Dot(j_end - j_begin, A + a * ld + j_begin, 1, V + c, n);
+        }
+        __syncthreads();
+    }
+    return true;
+}
+
+// As cpu::la::PivotedQr; block-uniform. Also W <- W Q for W [n_w, n]. The
+// reflectors are combined, Q = I - V^T T V with the unscaled reflectors in the
+// rows of V and T upper triangular, and applied to W at once. This costs much
+// less than a product with Q when the rank is small. work
+// [3 n^2 + n_w n + m + n] is scratch.
+template <class T>
+__device__ int PivotedQr(T* A, int m, int n, T rank_tol, T* Q, int* perm, T* W,
+                         int n_w, T* work) {
+    const int tid = threadIdx.x, n_threads = blockDim.x;
+    T* V = work;          // [rank, n]
+    T* Tri = V + n * n;   // [n, n] T
+    T* TV = Tri + n * n;  // [rank, n] T V
+    T* WV = TV + n * n;   // [n_w, rank] W V^T
+    T* norms = WV + n_w * n;
+    for (int i = tid; i < m; i += n_threads) perm[i] = i;
+    T first = T(0);
+    int j = 0;
+    for (; j < m && j < n; ++j) {
+        const int len = n - j;
+        __syncthreads();
+        for (int i = j + tid; i < m; i += n_threads)
+            norms[i] = Dot(len, A + i * n + j, 1, A + i * n + j, 1);
+        __syncthreads();
+        // Every thread finds the same pivot.
+        int p = j;
+        for (int i = j + 1; i < m; ++i)
+            if (norms[i] > norms[p]) p = i;
+        const T norm = sqrt(norms[p]);
+        if (j == 0) first = norm;
+        if (!(norm > rank_tol * Max(T(1), first))) break;
+        const T pivot = A[p * n + j];
+        const T beta = pivot > T(0) ? -norm : norm;
+        const T tau = T(1) / (norm * fabs(pivot - beta));
+        __syncthreads();  // every thread has read the pivot row's entries
         if (p != j) {
-            for (int c = threadIdx.x; c < n; c += blockDim.x) {
-                const T t = A[j * lda + c];
-                A[j * lda + c] = A[p * lda + c];
-                A[p * lda + c] = t;
+            for (int c = tid; c < n; c += n_threads) {
+                const T t = A[j * n + c];
+                A[j * n + c] = A[p * n + c];
+                A[p * n + c] = t;
             }
-        }
-        __syncthreads();
-        const T d = A[j * lda + j];
-        for (int i = j + 1 + threadIdx.x; i < n; i += blockDim.x)
-            A[i * lda + j] /= d;
-        __syncthreads();
-        const int rem = n - j - 1;
-        for (int idx = threadIdx.x; idx < rem * rem; idx += blockDim.x) {
-            const int i = j + 1 + idx / rem, c = j + 1 + idx % rem;
-            A[i * lda + c] -= A[i * lda + j] * A[j * lda + c];
-        }
-        __syncthreads();
-    }
-}
-
-// X (n x nrhs) <- A^{-1} X using the factor and pivots from LuFactor.
-template <class T>
-__device__ void LuSolve(const T* A, const int* piv, int n, int lda, T* X,
-                        int nrhs, int ldx) {
-    for (int col = threadIdx.x; col < nrhs; col += blockDim.x) {
-        for (int j = 0; j < n; ++j) {
-            const int p = piv[j];
-            if (p != j) {
-                const T t = X[j * ldx + col];
-                X[j * ldx + col] = X[p * ldx + col];
-                X[p * ldx + col] = t;
+            if (tid == 0) {
+                const int t = perm[j];
+                perm[j] = perm[p];
+                perm[p] = t;
             }
+            __syncthreads();
         }
-        for (int i = 1; i < n; ++i) {
-            T s = X[i * ldx + col];
-            for (int j = 0; j < i; ++j) s -= A[i * lda + j] * X[j * ldx + col];
-            X[i * ldx + col] = s;
+        T* v = V + j * n;
+        for (int c = tid; c < n; c += n_threads) {
+            T& a = A[j * n + c];
+            v[c] = c < j ? T(0) : (c == j ? a - beta : a);
+            if (c >= j) a = c == j ? beta : T(0);
         }
-        for (int i = n - 1; i >= 0; --i) {
-            T s = X[i * ldx + col];
-            for (int j = i + 1; j < n; ++j)
-                s -= A[i * lda + j] * X[j * ldx + col];
-            X[i * ldx + col] = s / A[i * lda + i];
+        __syncthreads();
+        // The rows of A below j, and V v for column j of T.
+        for (int i = j + 1 + tid; i < m; i += n_threads) {
+            T* row = A + i * n + j;
+            const T s = tau * Dot(len, row, 1, v + j, 1);
+            for (int c = 0; c < len; ++c) row[c] -= s * v[j + c];
         }
+        for (int i = tid; i < j; i += n_threads)
+            norms[m + i] = Dot(len, V + i * n + j, 1, v + j, 1);
+        __syncthreads();
+        // T <- [T, -tau T V v; 0, tau]
+        for (int i = tid; i <= j; i += n_threads)
+            Tri[i * n + j] = i == j ? tau
+                                    : -tau * Dot(j - i, Tri + i * n + i, 1,
+                                                 norms + m + i, 1);
     }
     __syncthreads();
+    const int rank = j;
+    for (int idx = tid; idx < rank * n; idx += n_threads) {
+        const int a = idx / n, c = idx % n;
+        TV[idx] = Dot(rank - a, Tri + a * n + a, 1, V + a * n + c, n);
+    }
+    for (int idx = tid; idx < n_w * rank; idx += n_threads)
+        WV[idx] = Dot(n, W + idx / rank * n, 1, V + idx % rank * n, 1);
+    __syncthreads();
+    for (int idx = tid; idx < n * n; idx += n_threads) {
+        const int a = idx / n, c = idx % n;
+        Q[idx] = (a == c ? T(1) : T(0)) - Dot(rank, V + a, n, TV + c, n);
+    }
+    for (int idx = tid; idx < n_w * n; idx += n_threads)
+        W[idx] -= Dot(rank, WV + idx / n * rank, 1, TV + idx % n, n);
+    __syncthreads();
+    return rank;
 }
 
 // Max of v over the block; every thread gets the result. blockDim.x must be a

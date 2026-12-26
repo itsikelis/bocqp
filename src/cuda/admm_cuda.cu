@@ -4,8 +4,10 @@
 
 #include "bocqp/admm.h"
 #include "common/math_util.h"
+#include "common/residuals.h"
 #include "cuda/launch.cuh"
 #include "cuda/linalg.cuh"
+#include "cuda/qp_common.cuh"
 #include "cuda/riccati_single.cuh"
 
 namespace bocqp {
@@ -41,71 +43,22 @@ __device__ T AdmmUpdateRho(T rho_bar, const Residuals<T>& r,
     const T tiny = T(1e-30);
     T v = rho_bar;
     if (params.rho_strategy == RhoStrategy::kResidualBalancing) {
-        if (r.r_prim > params.rb_mu * r.r_dual)
+        if (r.prim_ineq > params.rb_mu * r.dual)
             v = rho_bar * params.rb_tau;
-        else if (r.r_dual > params.rb_mu * r.r_prim)
+        else if (r.dual > params.rb_mu * r.prim_ineq)
             v = rho_bar / params.rb_tau;
     } else if (params.rho_strategy == RhoStrategy::kOsqp) {
-        const T p = r.r_prim / fmax(r.norm_p, tiny);
-        const T d = r.r_dual / fmax(r.norm_d, tiny);
+        const T p = r.prim_ineq / fmax(r.scale_prim_ineq, tiny);
+        const T d = r.dual / fmax(r.scale_dual, tiny);
         const T f = sqrt(p / fmax(d, tiny));
         if (f > params.osqp_thr || f * params.osqp_thr < T(1)) v = rho_bar * f;
     }
     return fmin(fmax(v, params.rho_min), params.rho_max);
 }
 
-// Q_c = Q + M^T diag(rho) M + sigma I
-// R_c = R + N^T diag(rho) N + sigma I,
-// S_c = S + N^T diag(rho) M. All stages in parallel.
-template <class T>
-__device__ void AugmentQuadratic(const AdmmParameters<T>& params,
-                                 const AdmmProblemItem<T>& prob) {
-    const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
-              n_c = prob.n_c;
-    const T sigma = params.sigma;
-    const T* w = prob.rho;
-    const size_t sz_xx = static_cast<size_t>(n_x) * n_x,
-                 sz_uu = static_cast<size_t>(n_u) * n_u,
-                 sz_ux = static_cast<size_t>(n_u) * n_x,
-                 sz_cx = static_cast<size_t>(n_c) * n_x,
-                 sz_cu = static_cast<size_t>(n_c) * n_u;
-    for (size_t idx = threadIdx.x; idx < (horizon + 1) * sz_xx;
-         idx += blockDim.x) {
-        const size_t k = idx / sz_xx;
-        const int a = (idx % sz_xx) / n_x, b = idx % n_x;
-        const T* Mk = prob.M + k * sz_cx;
-        const T* wk = w + k * n_c;
-        T s = prob.Q[idx] + (a == b ? sigma : T(0));
-        for (int j = 0; j < n_c; ++j)
-            s += Mk[j * n_x + a] * wk[j] * Mk[j * n_x + b];
-        prob.Qc[idx] = s;
-    }
-    for (size_t idx = threadIdx.x; idx < horizon * sz_uu; idx += blockDim.x) {
-        const size_t k = idx / sz_uu;
-        const int a = (idx % sz_uu) / n_u, b = idx % n_u;
-        const T* Nk = prob.N + k * sz_cu;
-        const T* wk = w + k * n_c;
-        T s = prob.R[idx] + (a == b ? sigma : T(0));
-        for (int j = 0; j < n_c; ++j)
-            s += Nk[j * n_u + a] * wk[j] * Nk[j * n_u + b];
-        prob.Rc[idx] = s;
-    }
-    for (size_t idx = threadIdx.x; idx < horizon * sz_ux; idx += blockDim.x) {
-        const size_t k = idx / sz_ux;
-        const int a = (idx % sz_ux) / n_x, b = idx % n_x;
-        const T* Mk = prob.M + k * sz_cx;
-        const T* Nk = prob.N + k * sz_cu;
-        const T* wk = w + k * n_c;
-        T s = prob.S[idx];
-        for (int j = 0; j < n_c; ++j)
-            s += Nk[j * n_u + a] * wk[j] * Mk[j * n_x + b];
-        prob.Sc[idx] = s;
-    }
-    __syncthreads();
-}
-
 // q_c = q + M^T g - sigma x_prev
-// r_c = r + N^T g - sigma u_prev
+// r_c = r + N^T g - (sigma + riccati_gamma) u_prev, where the Riccati recursion
+// adds riccati_gamma to R_c, so that both weights are proximal
 // g = ksi - rho z per row [horizon+1, n_c], read from the scratch buffer
 // prob.tmp (the caller fills it and syncs).
 template <class T>
@@ -113,7 +66,7 @@ __device__ void AugmentLinear(const AdmmParameters<T>& params,
                               const AdmmProblemItem<T>& prob) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
               n_c = prob.n_c;
-    const T sigma = params.sigma;
+    const T sigma = params.sigma, sigma_u = sigma + params.riccati_gamma;
     const T* g = prob.tmp;
     const size_t sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
@@ -127,7 +80,7 @@ __device__ void AugmentLinear(const AdmmParameters<T>& params,
     for (int idx = threadIdx.x; idx < horizon * n_u; idx += blockDim.x) {
         const int k = idx / n_u, a = idx % n_u;
         const T* Nk = prob.N + k * sz_cu;
-        T s = prob.r[idx] - sigma * prob.u_prev[idx];
+        T s = prob.r[idx] - sigma_u * prob.u_prev[idx];
         for (int j = 0; j < n_c; ++j) s += Nk[j * n_u + a] * g[k * n_c + j];
         prob.rc[idx] = s;
     }
@@ -142,30 +95,6 @@ __device__ void Relax(T a, int len, T* x, T* x_prev) {
         x[idx] = v;
         x_prev[idx] = v;
     }
-}
-
-// out_k = M_k x_k + N_k u_k at the current (prob.x, prob.u), without the
-// offset n (terminal stage: M only). out [horizon+1, n_c], usually the scratch
-// buffer prob.tmp.
-template <class T>
-__device__ void ConstraintEval(const AdmmProblemItem<T>& prob, T* out) {
-    const int horizon = prob.horizon;
-    const int n_x = prob.n_x;
-    const int n_u = prob.n_u;
-    const int n_c = prob.n_c;
-
-    for (int idx = threadIdx.x; idx < (horizon + 1) * n_c; idx += blockDim.x) {
-        const int k = idx / n_c;
-        const T* Mrow = prob.M + static_cast<size_t>(idx) * n_x;
-        T s = T(0);
-        for (int a = 0; a < n_x; ++a) s += Mrow[a] * prob.x[k * n_x + a];
-        if (k < horizon) {
-            const T* Nrow = prob.N + static_cast<size_t>(idx) * n_u;
-            for (int a = 0; a < n_u; ++a) s += Nrow[a] * prob.u[k * n_u + a];
-        }
-        out[idx] = s;
-    }
-    __syncthreads();
 }
 
 // Steps 4-5: relaxation of x, u and of the multipliers mu, nu against their
@@ -185,6 +114,7 @@ __device__ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     Relax(a, horizon * n_u, prob.u, prob.u_prev);
     Relax(a, (horizon + 1) * n_x, prob.mu, prob.mu_prev);
     Relax(a, horizon * n_h, prob.nu, prob.nu_prev);
+    Relax(a, static_cast<int>(prob.n_h_K), prob.nu_K, prob.nu_K_prev);
 
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
         const T zhat = a * w[idx] + (T(1) - a) * prob.z_prev[idx];
@@ -198,108 +128,24 @@ __device__ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     __syncthreads();
 }
 
-// Stationarity of the original QP at the (x, u) of `prob`, with dynamics
-// multipliers mu, equality multipliers nu and inequality multipliers ksi
-// (block-reduced, NaN -> inf):
-//   x rows (k >= 1): Q x + S^T u + q - mu_k + A^T mu_{k+1} + M^T ksi (+ C^T
-//   nu) u rows:          (R + gamma I) u + S x + r + B^T mu_{k+1} + N^T ksi (+
-//   D^T nu)
-// (no S, A, C terms at the terminal stage; x_0 is fixed so its rows are
-// skipped).
+// Step 6 at the relaxed iterate. Overwrites the scratch buffer prob.tmp with
+// M x + N u. Block-uniform result.
 template <class T>
-__device__ Stationarity<T> CalculateStationarity(
-    const AdmmParameters<T>& params, const AdmmProblemItem<T>& prob) {
-    const int horizon = prob.horizon;
-    const int n_x = prob.n_x;
-    const int n_u = prob.n_u;
-    const int n_c = prob.n_c;
-    const int n_h = prob.n_h;
-    const int n_xu = n_x + n_u;
-    const size_t sz_xx = static_cast<size_t>(n_x) * n_x;
-    const size_t sz_xu = static_cast<size_t>(n_x) * n_u;
-    const size_t sz_uu = static_cast<size_t>(n_u) * n_u;
-    const size_t sz_ux = static_cast<size_t>(n_u) * n_x;
-    const size_t sz_cx = static_cast<size_t>(n_c) * n_x;
-    const size_t sz_cu = static_cast<size_t>(n_c) * n_u;
-    const size_t sz_hx = static_cast<size_t>(n_h) * n_x;
-    const size_t sz_hu = static_cast<size_t>(n_h) * n_u;
-
-    const T* x = prob.x;
-    const T* u = prob.u;
-    const T* mu = prob.mu;
-    const T* nu = prob.nu;
-    const T* ksi = prob.ksi;
-
-    T rmax = T(0), nmax = T(0);
-    for (int idx = threadIdx.x; idx < (horizon + 1) * n_xu; idx += blockDim.x) {
-        const int k = idx / n_xu, col = idx % n_xu;
-        const bool last = k == horizon;
-        T hx = T(0), lin, ay = T(0);
-        if (col < n_x) {
-            if (k == 0) continue;
-            const int a = col;
-            for (int j = 0; j < n_x; ++j)
-                hx += prob.Q[k * sz_xx + a * n_x + j] * x[k * n_x + j];
-            lin = prob.q[k * n_x + a];
-            ay = -mu[k * n_x + a];
-            for (int j = 0; j < n_c; ++j)
-                ay += prob.M[k * sz_cx + j * n_x + a] * ksi[k * n_c + j];
-            if (!last) {
-                for (int j = 0; j < n_u; ++j)
-                    hx += prob.S[k * sz_ux + j * n_x + a] * u[k * n_u + j];
-                for (int j = 0; j < n_x; ++j)
-                    ay +=
-                        prob.A[k * sz_xx + j * n_x + a] * mu[(k + 1) * n_x + j];
-                if (n_h > 0) {
-                    for (int j = 0; j < n_h; ++j)
-                        ay += prob.C[k * sz_hx + j * n_x + a] * nu[k * n_h + j];
-                }
-            }
-        } else {
-            if (last) continue;
-            const int a = col - n_x;
-            for (int j = 0; j < n_u; ++j)
-                hx += prob.R[k * sz_uu + a * n_u + j] * u[k * n_u + j];
-            hx += params.riccati_gamma * u[k * n_u + a];
-            for (int j = 0; j < n_x; ++j)
-                hx += prob.S[k * sz_ux + a * n_x + j] * x[k * n_x + j];
-            lin = prob.r[k * n_u + a];
-            for (int j = 0; j < n_x; ++j)
-                ay += prob.B[k * sz_xu + j * n_u + a] * mu[(k + 1) * n_x + j];
-            for (int j = 0; j < n_c; ++j)
-                ay += prob.N[k * sz_cu + j * n_u + a] * ksi[k * n_c + j];
-            if (n_h > 0) {
-                for (int j = 0; j < n_h; ++j)
-                    ay += prob.D[k * sz_hu + j * n_u + a] * nu[k * n_h + j];
-            }
-        }
-        const T res = fabs(hx + lin + ay);
-        rmax = fmax(rmax, NanToInf(res));
-        nmax = fmax(nmax, fmax(fabs(hx), fmax(fabs(lin), fabs(ay))));
-    }
-    return {la::BlockMax(rmax), la::BlockMax(nmax)};
-}
-
-// Step 6 at the relaxed iterate (Residuals has the definitions). Overwrites the
-// scratch buffer prob.tmp with M x + N u. Block-uniform result.
-template <class T>
-__device__ Residuals<T> CalculateResiduals(const AdmmParameters<T>& params,
-                                           const AdmmProblemItem<T>& prob) {
+__device__ Residuals<T> IterateResiduals(const AdmmProblemItem<T>& prob) {
     const int n_rows = (prob.horizon + 1) * prob.n_c;
     const T* w = prob.tmp;
     const T* z = prob.z;
-    ConstraintEval(prob, prob.tmp);
-    T rp = T(0), np = T(0);
+    Residuals<T> r = CalculateResiduals(
+        prob,
+        KktPoint<T>{prob.x, prob.u, prob.mu, prob.nu, prob.nu_K, prob.ksi},
+        KktOffsets<T>{prob.q, prob.r, prob.b, prob.d, prob.d_K}, prob.tmp);
+    T e = T(0), scale = T(0);
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
-        rp = fmax(rp, NanToInf(fabs(w[idx] - z[idx])));
-        np = fmax(np, fmax(fabs(w[idx]), fabs(z[idx])));
+        e = fmax(e, NanToInf(fabs(w[idx] - z[idx])));
+        scale = fmax(scale, fmax(fabs(w[idx]), fabs(z[idx])));
     }
-    const Stationarity<T> st = CalculateStationarity<T>(params, prob);
-    Residuals<T> r;
-    r.r_prim = la::BlockMax(rp);
-    r.norm_p = la::BlockMax(np);
-    r.r_dual = st.res;
-    r.norm_d = st.norm;
+    r.prim_ineq = la::BlockMax(e);
+    r.scale_prim_ineq = la::BlockMax(scale);
     return r;
 }
 
@@ -354,6 +200,9 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
         prob_i.mu_prev[idx] = prob_i.mu[idx];
     for (int idx = threadIdx.x; idx < horizon * n_h; idx += blockDim.x)
         prob_i.nu_prev[idx] = prob_i.nu[idx];
+    for (int idx = threadIdx.x; idx < static_cast<int>(prob_i.n_h_K);
+         idx += blockDim.x)
+        prob_i.nu_K_prev[idx] = prob_i.nu_K[idx];
 
     // Initialize rho. rho_bar lives in prob_i; <= 0 on entry means "use
     // params.rho_init". One thread writes it, all read it after the barrier.
@@ -366,7 +215,8 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
     RowRho(params, prob_i);
 
     // Initialize residuals
-    Residuals<T> res{T(INFINITY), T(INFINITY), T(0), T(0)};
+    const T inf = T(INFINITY);
+    Residuals<T> res{inf, inf, inf, T(0), T(0), T(0), T(0)};
 
     // Initialize Riccati object: a view of the prob_i buffers, so it sees every
     // in-place update of the augmented cost (Qc..Sc) and writes x, u, mu, nu
@@ -382,7 +232,7 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
     int it = 1;  // read after the loop (iterations performed)
     for (; it <= params.max_iter; ++it) {
         // Quadratic terms (Qc, Rc, Sc) only change with rho
-        if (rho_changed) AugmentQuadratic(params, prob_i);
+        if (rho_changed) AugmentQuadratic(prob_i, prob_i.rho, params.sigma);
 
         // Scratch: tmp = ksi - rho z, consumed by AugmentLinear
         for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
@@ -395,17 +245,18 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
         AugmentLinear(params, prob_i);
 
         // 3: inner LQR
-        if (rho_changed || params.lqr_mode == LqrMode::kFull)
-            RiccatiBackwardItem<T>(riccati_i);
-        else
-            RiccatiBackwardLinearItem<T>(riccati_i);
-
+        RiccatiStatus lqr = RiccatiStatus::kSuccess;
+        if (rho_changed) lqr = RiccatiFactorize<T>(riccati_i);
         rho_changed = false;
-        RiccatiForwardItem<T>(riccati_i);
+        if (lqr == RiccatiStatus::kSuccess) lqr = RiccatiSolve<T>(riccati_i);
+        if (lqr != RiccatiStatus::kSuccess) {
+            status = AdmmStatus::kFailed;
+            break;
+        }
 
         // 4-5. Scratch: tmp = M x + N u at the new iterate, consumed by the
         // relaxation / z projection / ksi update
-        ConstraintEval(prob_i, prob_i.tmp);
+        ConstraintEval(prob_i, prob_i.x, prob_i.u, prob_i.tmp);
         AdmmProjectUpdate(params, prob_i, prob_i.tmp);
 
         // 6-7
@@ -415,14 +266,13 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
                                 it % params.rho_update_every == 0;
 
         if (!check_termination && !update_rho) continue;
-        res = CalculateResiduals<T>(params, prob_i);
-        if (isinf(res.r_prim) || isinf(res.r_dual)) {
+        res = IterateResiduals(prob_i);
+        if (!IsFinite(res)) {
             status = AdmmStatus::kFailed;
             break;
         }
         if (check_termination &&
-            res.r_prim <= params.abs_tol + params.rel_tol * res.norm_p &&
-            res.r_dual <= params.abs_tol + params.rel_tol * res.norm_d) {
+            IsConverged(params.abs_tol, params.rel_tol, res)) {
             status = AdmmStatus::kSolved;
             break;
         }
@@ -449,8 +299,9 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
     if (threadIdx.x == 0) {
         *prob_i.iters = it > params.max_iter ? params.max_iter : it;
         *prob_i.status = static_cast<int32_t>(status);
-        *prob_i.r_prim = res.r_prim;
-        *prob_i.r_dual = res.r_dual;
+        *prob_i.r_dual = res.dual;
+        *prob_i.r_prim_eq = res.prim_eq;
+        *prob_i.r_prim_ineq = res.prim_ineq;
     }
 }
 
@@ -458,12 +309,11 @@ template <class T>
 void Run(const AdmmParameters<T>& params, const AdmmProblemBatched<T>& prob,
          cudaStream_t stream) {
     if (prob.n_batch == 0) return;
-    const int n_ext = prob.n_u + prob.n_h;
 
     // One block per batch item; every buffer is pre-allocated in `prob`, so
     // there is no workspace and no per-block scratch.
-    const int n_dim = std::max(
-        {static_cast<int>(prob.n_x), n_ext, static_cast<int>(prob.n_c)});
+    const int n_dim = std::max(static_cast<int>(prob.n_x + prob.n_u),
+                               static_cast<int>(prob.n_c));
     int dev = 0;
     CudaCheck(cudaGetDevice(&dev), "cudaGetDevice");
     const int n_threads = ThreadsPerItem(
@@ -483,8 +333,10 @@ void Admm(const AdmmParameters<T>& params, const AdmmProblemBatched<T>& prob,
 
 template <class T>
 AdmmProblemBatched<T> MakeAdmmCuda(size_t n_batch, size_t horizon, size_t n_x,
-                                   size_t n_u, size_t n_c, size_t n_h) {
-    if (n_h > n_u) throw std::invalid_argument("need n_h <= n_u");
+                                   size_t n_u, size_t n_c, size_t n_h,
+                                   size_t n_h_K) {
+    if (n_h > n_x + n_u) throw std::invalid_argument("need n_h <= n_x + n_u");
+    if (n_h_K > n_x) throw std::invalid_argument("need n_h_K <= n_x");
     // Value-initialized: every array starts as nullptr, so FreeAdmmCuda can
     // clean up after a failed allocation.
     AdmmProblemBatched<T> p{};
@@ -493,9 +345,10 @@ AdmmProblemBatched<T> MakeAdmmCuda(size_t n_batch, size_t horizon, size_t n_x,
     p.n_x = n_x;
     p.n_u = n_u;
     p.n_h = n_h;
+    p.n_h_K = n_h_K;
     p.n_c = n_c;
     try {
-        ForEachAdmmArray(p, [](auto& ptr, size_t n) {
+        auto allocate = [](auto& ptr, size_t n) {
             using Ptr = std::remove_reference_t<decltype(ptr)>;
             using U = std::remove_pointer_t<Ptr>;
             if (n == 0) return;
@@ -503,7 +356,9 @@ AdmmProblemBatched<T> MakeAdmmCuda(size_t n_batch, size_t horizon, size_t n_x,
             cuda::CudaCheck(cudaMalloc(&d, n * sizeof(U)), "cudaMalloc");
             ptr = static_cast<Ptr>(d);
             cuda::CudaCheck(cudaMemset(d, 0, n * sizeof(U)), "cudaMemset");
-        });
+        };
+        ForEachAdmmArray(p, allocate);
+        ForEachCudaFactorsArray(p, allocate);
     } catch (...) {
         FreeAdmmCuda(p);
         throw;
@@ -513,17 +368,19 @@ AdmmProblemBatched<T> MakeAdmmCuda(size_t n_batch, size_t horizon, size_t n_x,
 
 template <class T>
 void FreeAdmmCuda(AdmmProblemBatched<T>& p) {
-    ForEachAdmmArray(p, [](auto& ptr, size_t) {
+    auto release = [](auto& ptr, size_t) {
         cudaFree(ptr);
         ptr = nullptr;
-    });
+    };
+    ForEachAdmmArray(p, release);
+    ForEachCudaFactorsArray(p, release);
 }
 
-#define BOCQP_INST(T)                                                       \
-    template void Admm<T>(const AdmmParameters<T>&,                         \
-                          const AdmmProblemBatched<T>&, cudaStream_t);      \
-    template AdmmProblemBatched<T> MakeAdmmCuda<T>(size_t, size_t, size_t,  \
-                                                   size_t, size_t, size_t); \
+#define BOCQP_INST(T)                                                  \
+    template void Admm<T>(const AdmmParameters<T>&,                    \
+                          const AdmmProblemBatched<T>&, cudaStream_t); \
+    template AdmmProblemBatched<T> MakeAdmmCuda<T>(                    \
+        size_t, size_t, size_t, size_t, size_t, size_t, size_t);       \
     template void FreeAdmmCuda<T>(AdmmProblemBatched<T>&);
 BOCQP_INST(float)
 BOCQP_INST(double)

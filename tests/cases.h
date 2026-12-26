@@ -11,15 +11,15 @@
 namespace bocqp {
 namespace test {
 
-// {n_batch, horizon, n_x, n_u, n_h, n_c}
+// {n_batch, horizon, n_x, n_u, n_h, n_c, n_h_K, n_h_state}
 static const std::vector<ProblemDims> kCases = {
-    {16, 30, 2, 1, 0, 2},  {8, 10, 1, 1, 0, 1}, {8, 1, 3, 2, 1, 2},
-    {16, 20, 4, 2, 1, 3},  {8, 20, 6, 3, 0, 0}, {8, 20, 6, 3, 3, 4},
-    {32, 50, 12, 4, 2, 8},
+    {16, 30, 2, 1, 0, 2},  {8, 10, 1, 1, 0, 1},    {8, 1, 3, 2, 1, 2},
+    {16, 20, 4, 2, 1, 3},  {8, 20, 6, 3, 0, 0},    {8, 20, 6, 3, 3, 4},
+    {32, 50, 12, 4, 2, 8}, {8, 20, 6, 3, 0, 3, 2}, {8, 20, 6, 3, 2, 3, 1, 1},
 };
 
-// Admm stopping tolerance (abs_tol = rel_tol) and the largest difference
-// allowed between the Admm and OSQP x, u (MaxRelDiff).
+// Stopping tolerance of Admm (absolute = relative) and the largest
+// difference allowed between its x, u and those of OSQP (MaxRelDiff).
 template <class T>
 struct Tolerance;
 

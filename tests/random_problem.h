@@ -30,12 +30,16 @@ struct ProblemDims {
     size_t n_u;
     size_t n_h;
     size_t n_c;
+    size_t n_h_K = 0;      // terminal equalities C_K x + d_K = 0
+    size_t n_h_state = 0;  // state-only rows (D = 0), the last ones of the n_h
 
     std::string ToString() const {
         return "n_batch=" + std::to_string(n_batch) +
                " horizon=" + std::to_string(horizon) +
                " n_x=" + std::to_string(n_x) + " n_u=" + std::to_string(n_u) +
-               " n_h=" + std::to_string(n_h) + " n_c=" + std::to_string(n_c);
+               " n_h=" + std::to_string(n_h) + " n_c=" + std::to_string(n_c) +
+               " n_h_K=" + std::to_string(n_h_K) +
+               " n_h_state=" + std::to_string(n_h_state);
     }
 };
 
@@ -107,7 +111,8 @@ inline void MatVec(const double* a, size_t rows, size_t cols, const double* x,
 
 // Problem arrays of a random batch, in double, with the AdmmProblem layouts.
 struct RandomData {
-    std::vector<double> A, B, b, Q, q, R, r, S, C, D, d, M, N, n, lb, ub;
+    std::vector<double> A, B, b, Q, q, R, r, S, C, D, d, C_K, d_K, M, N, n, lb,
+        ub;
 };
 
 inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
@@ -183,11 +188,28 @@ inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
     for (size_t row = 0; row < nb * H * nh; ++row) {
         for (size_t c = 0; c < nx; ++c) p.C[row * nx + c] *= weak;
         for (size_t c = 0; c < nu; ++c) p.D[row * nu + c] *= 0.2;
-        p.D[row * nu + row % nh] += 1.0;
+        if (row % nh < nh - dims.n_h_state) p.D[row * nu + row % nh] += 1.0;
     }
     rng.Fill(&p.M);
     rng.Fill(&p.N);
     rng.Fill(&p.n, 0.1);
+
+    // State-only row j acts mostly on state j, on which control n_u - 1 - j of
+    // the previous stage acts strongly, so that the row can be met with
+    // moderate controls. The terminal rows are random.
+    for (size_t ik = 0; ik < nb * H; ++ik)
+        for (size_t j = 0; j < std::min(dims.n_h_state, nu); ++j)
+            p.B[(ik * nx + j) * nu + nu - 1 - j] += 3.0;
+    for (size_t row = 0; row < nb * H * nh; ++row) {
+        const size_t n_mixed = nh - dims.n_h_state;
+        if (row % nh < n_mixed) continue;
+        for (size_t c = 0; c < nu; ++c) p.D[row * nu + c] = 0.0;
+        for (size_t c = 0; c < nx; ++c) p.C[row * nx + c] *= 2.0;
+        p.C[row * nx + row % nh - n_mixed] += 1.0;
+    }
+    p.C_K.resize(nb * dims.n_h_K * nx);
+    p.d_K.assign(nb * dims.n_h_K, 0.0);
+    rng.Fill(&p.C_K);
 
     // Anchor: random controls rolled out from x_0 = 0 (the solver fixes x_0).
     // d makes the anchor satisfy the stage equalities, and the bounds are a
@@ -209,6 +231,12 @@ inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
                 MatVec(&p.D[ik * nh * nu], nh, nu, &u[k * nu], dk, true);
                 for (size_t j = 0; j < nh; ++j) dk[j] = -dk[j];
             }
+        }
+        if (dims.n_h_K > 0) {
+            double* d_end = &p.d_K[i * dims.n_h_K];
+            MatVec(&p.C_K[i * dims.n_h_K * nx], dims.n_h_K, nx, &x[H * nx],
+                   d_end, false);
+            for (size_t j = 0; j < dims.n_h_K; ++j) d_end[j] = -d_end[j];
         }
         for (size_t k = 0; k <= H && nc > 0; ++k) {
             const size_t ik = i * (H + 1) + k;
@@ -235,9 +263,8 @@ inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
 
 // Calls f(field, data) for every problem array of prob and the matching array
 // of data.
-template <class T, class F>
-void ForEachProblemArray(const AdmmProblemBatched<T>& prob,
-                         const RandomData& data, F&& f) {
+template <class Problem, class F>
+void ForEachProblemArray(const Problem& prob, const RandomData& data, F&& f) {
     f(prob.A, data.A);
     f(prob.B, data.B);
     f(prob.b, data.b);
@@ -249,6 +276,8 @@ void ForEachProblemArray(const AdmmProblemBatched<T>& prob,
     f(prob.C, data.C);
     f(prob.D, data.D);
     f(prob.d, data.d);
+    f(prob.C_K, data.C_K);
+    f(prob.d_K, data.d_K);
     f(prob.M, data.M);
     f(prob.N, data.N);
     f(prob.n, data.n);
@@ -263,13 +292,11 @@ void ForEachProblemArray(const AdmmProblemBatched<T>& prob,
 // the same problem up to rounding). The solver state is a cold start. Release
 // with FreeAdmmCpu.
 template <class T>
-AdmmProblemBatched<T> MakeRandomAdmmCpu(size_t n_batch, size_t horizon,
-                                        size_t n_x, size_t n_u, size_t n_h,
-                                        size_t n_c, uint64_t seed = 0) {
-    const internal::RandomData data =
-        internal::RandomBatch({n_batch, horizon, n_x, n_u, n_h, n_c}, seed);
-    AdmmProblemBatched<T> prob =
-        MakeAdmmCpu<T>(n_batch, horizon, n_x, n_u, n_c, n_h);
+AdmmProblemBatched<T> MakeRandomAdmmCpu(const ProblemDims& d,
+                                        uint64_t seed = 0) {
+    const internal::RandomData data = internal::RandomBatch(d, seed);
+    AdmmProblemBatched<T> prob = MakeAdmmCpu<T>(d.n_batch, d.horizon, d.n_x,
+                                                d.n_u, d.n_c, d.n_h, d.n_h_K);
     internal::ForEachProblemArray(prob, data,
                                   [](T* dst, const std::vector<double>& src) {
                                       std::copy(src.begin(), src.end(), dst);
@@ -282,13 +309,11 @@ AdmmProblemBatched<T> MakeRandomAdmmCpu(size_t n_batch, size_t horizon,
 // As MakeRandomAdmmCpu, in device memory: the same seed gives the same batch.
 // Release with FreeAdmmCuda.
 template <class T>
-AdmmProblemBatched<T> MakeRandomAdmmCuda(size_t n_batch, size_t horizon,
-                                         size_t n_x, size_t n_u, size_t n_h,
-                                         size_t n_c, uint64_t seed = 0) {
-    const internal::RandomData data =
-        internal::RandomBatch({n_batch, horizon, n_x, n_u, n_h, n_c}, seed);
-    AdmmProblemBatched<T> prob =
-        MakeAdmmCuda<T>(n_batch, horizon, n_x, n_u, n_c, n_h);
+AdmmProblemBatched<T> MakeRandomAdmmCuda(const ProblemDims& d,
+                                         uint64_t seed = 0) {
+    const internal::RandomData data = internal::RandomBatch(d, seed);
+    AdmmProblemBatched<T> prob = MakeAdmmCuda<T>(d.n_batch, d.horizon, d.n_x,
+                                                 d.n_u, d.n_c, d.n_h, d.n_h_K);
     internal::ForEachProblemArray(
         prob, data, [](T* dst, const std::vector<double>& src) {
             if (src.empty()) return;
