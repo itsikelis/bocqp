@@ -57,8 +57,9 @@ void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     f("z", p.z, {N, H + 1, nc});
     f("rho", p.rho, {N, H + 1, nc});
     f("rho_bar", p.rho_bar, {N});
-    f("r_prim", p.r_prim, {N});
     f("r_dual", p.r_dual, {N});
+    f("r_prim_eq", p.r_prim_eq, {N});
+    f("r_prim_ineq", p.r_prim_ineq, {N});
     f("active", p.active, {N, H + 1, nc});
     f("iters", p.iters, {N});
     f("status", p.status, {N});

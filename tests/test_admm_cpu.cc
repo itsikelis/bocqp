@@ -7,6 +7,7 @@
 
 #include <doctest/doctest.h>
 
+#include "tests/admm_helpers.h"
 #include "tests/cases.h"
 #include "tests/kkt.h"
 #include "tests/random_problem.h"
@@ -66,6 +67,32 @@ TEST_CASE_TEMPLATE("Admm CPU KKT", T, float, double) {
             CHECK_MESSAGE(err.empty(), err);
         }
 
+        FreeAdmmCpu(prob);
+    }
+}
+
+// A solved item must meet the dynamics and the equalities whatever the start.
+TEST_CASE_TEMPLATE("Admm CPU infeasible start", T, float, double) {
+    for (size_t c = 0; c < kCases.size(); ++c) {
+        INFO(kCases[c].ToString());
+        const AdmmParameters<T> params = LooseParameters<T>();
+        AdmmProblemBatched<T> prob = MakeRandomAdmmCpu<T>(kCases[c], c);
+        InfeasibleStart(prob);
+        Admm(params, prob);
+        CheckEqualities(prob, params);
+        FreeAdmmCpu(prob);
+    }
+}
+
+// riccati_gamma is a proximal weight: it must not change the solution.
+TEST_CASE_TEMPLATE("Admm CPU riccati_gamma", T, float, double) {
+    for (size_t c = 0; c < kCases.size(); ++c) {
+        INFO(kCases[c].ToString());
+        AdmmParameters<T> params = TestParameters<T>();
+        params.riccati_gamma = T(0.1);
+        AdmmProblemBatched<T> prob = MakeRandomAdmmCpu<T>(kCases[c], c);
+        Admm(params, prob);
+        CheckSolved(prob, Tolerance<T>::kSolver);
         FreeAdmmCpu(prob);
     }
 }

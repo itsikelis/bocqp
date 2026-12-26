@@ -7,7 +7,7 @@
 #include "bocqp/admm.h"
 #include "bocqp/riccati.h"
 #include "common/math_util.h"
-#include "common/stationarity.h"
+#include "common/residuals.h"
 #include "cpu/linalg.h"
 #include "cpu/parallel.h"
 #include "cpu/qp_common.h"
@@ -42,13 +42,13 @@ T AdmmUpdateRho(T rho_bar, const Residuals<T>& r,
     const T tiny = T(1e-30);
     T v = rho_bar;
     if (params.rho_strategy == RhoStrategy::kResidualBalancing) {
-        if (r.r_prim > params.rb_mu * r.r_dual)
+        if (r.prim_ineq > params.rb_mu * r.dual)
             v = rho_bar * params.rb_tau;
-        else if (r.r_dual > params.rb_mu * r.r_prim)
+        else if (r.dual > params.rb_mu * r.prim_ineq)
             v = rho_bar / params.rb_tau;
     } else if (params.rho_strategy == RhoStrategy::kOsqp) {
-        const T p = r.r_prim / std::fmax(r.norm_p, tiny);
-        const T d = r.r_dual / std::fmax(r.norm_d, tiny);
+        const T p = r.prim_ineq / std::fmax(r.scale_prim_ineq, tiny);
+        const T d = r.dual / std::fmax(r.scale_dual, tiny);
         const T f = std::sqrt(p / std::fmax(d, tiny));
         if (f > params.osqp_thr || f * params.osqp_thr < T(1)) v = rho_bar * f;
     }
@@ -56,7 +56,8 @@ T AdmmUpdateRho(T rho_bar, const Residuals<T>& r,
 }
 
 // q_c = q + M^T g - sigma x_prev
-// r_c = r + N^T g - sigma u_prev
+// r_c = r + N^T g - (sigma + riccati_gamma) u_prev, where the Riccati recursion
+// adds riccati_gamma to R_c, so that both weights are proximal
 // g = ksi - rho z per row [horizon+1, n_c], read from the scratch buffer
 // prob.tmp (the caller fills it).
 template <class T>
@@ -64,7 +65,7 @@ void AugmentLinear(const AdmmParameters<T>& params,
                    const AdmmProblemItem<T>& prob) {
     const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u,
               n_c = prob.n_c;
-    const T sigma = params.sigma;
+    const T sigma = params.sigma, sigma_u = sigma + params.riccati_gamma;
     const size_t sz_cx = static_cast<size_t>(n_c) * n_x,
                  sz_cu = static_cast<size_t>(n_c) * n_u;
     for (int k = 0; k <= horizon; ++k) {
@@ -77,7 +78,7 @@ void AugmentLinear(const AdmmParameters<T>& params,
         if (k == horizon) break;
         VecMap<T> rc(prob.rc + k * n_u, n_u);
         rc = ConstVecMap<T>(prob.r + k * n_u, n_u) -
-             sigma * ConstVecMap<T>(prob.u_prev + k * n_u, n_u);
+             sigma_u * ConstVecMap<T>(prob.u_prev + k * n_u, n_u);
         rc.noalias() +=
             ConstMatMap<T>(prob.N + k * sz_cu, n_c, n_u).transpose() * gk;
     }
@@ -118,25 +119,23 @@ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     }
 }
 
-// Step 6 at the relaxed iterate (Residuals has the definitions). Overwrites the
-// scratch buffer prob.tmp with M x + N u.
+// Step 6 at the relaxed iterate. Overwrites the scratch buffer prob.tmp with
+// M x + N u.
 template <class T>
-Residuals<T> CalculateResiduals(const AdmmParameters<T>& params,
-                                const AdmmProblemItem<T>& prob) {
+Residuals<T> IterateResiduals(const AdmmProblemItem<T>& prob) {
     const int n_rows = (prob.horizon + 1) * prob.n_c;
     const T* w = prob.tmp;
     const T* z = prob.z;
-    ConstraintEval(prob, prob.x, prob.u, prob.tmp);
-    Residuals<T> r{T(0), T(0), T(0), T(0)};
+    Residuals<T> r = CalculateResiduals(
+        prob,
+        KktPoint<T>{prob.x, prob.u, prob.mu, prob.nu, prob.nu_K, prob.ksi},
+        KktOffsets<T>{prob.q, prob.r, prob.b, prob.d, prob.d_K}, prob.tmp);
     for (int idx = 0; idx < n_rows; ++idx) {
-        r.r_prim = std::max(r.r_prim, NanToInf(std::abs(w[idx] - z[idx])));
-        r.norm_p =
-            std::max(r.norm_p, std::max(std::abs(w[idx]), std::abs(z[idx])));
+        r.prim_ineq =
+            std::max(r.prim_ineq, NanToInf(std::abs(w[idx] - z[idx])));
+        r.scale_prim_ineq = std::max(
+            r.scale_prim_ineq, std::max(std::abs(w[idx]), std::abs(z[idx])));
     }
-    const Stationarity<T> st =
-        CalculateStationarity(prob, params.riccati_gamma);
-    r.r_dual = st.res;
-    r.norm_d = st.norm;
     return r;
 }
 
@@ -201,7 +200,7 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
             RowRho(params, prob_i);
 
             // Initialize residuals
-            Residuals<T> res{inf, inf, T(0), T(0)};
+            Residuals<T> res{inf, inf, inf, T(0), T(0), T(0), T(0)};
 
             // Initialize Riccati object: a view of the prob_i buffers, so it
             // sees every in-place update of the augmented cost (Qc..Sc) and
@@ -253,17 +252,14 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
 
                 if (!check_termination && !update_rho) continue;
 
-                res = CalculateResiduals<T>(params, prob_i);
+                res = IterateResiduals(prob_i);
 
-                if (std::isinf(res.r_prim) || std::isinf(res.r_dual)) {
+                if (!IsFinite(res)) {
                     status = AdmmStatus::kFailed;
                     break;
                 }
                 if (check_termination &&
-                    res.r_prim <=
-                        params.abs_tol + params.rel_tol * res.norm_p &&
-                    res.r_dual <=
-                        params.abs_tol + params.rel_tol * res.norm_d) {
+                    IsConverged(params.abs_tol, params.rel_tol, res)) {
                     status = AdmmStatus::kSolved;
                     break;
                 }
@@ -287,8 +283,9 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
             AdmmActiveSet(params, prob_i);
             *prob_i.iters = it > params.max_iter ? params.max_iter : it;
             *prob_i.status = static_cast<int32_t>(status);
-            *prob_i.r_prim = res.r_prim;
-            *prob_i.r_dual = res.r_dual;
+            *prob_i.r_dual = res.dual;
+            *prob_i.r_prim_eq = res.prim_eq;
+            *prob_i.r_prim_ineq = res.prim_ineq;
         }
     }
 }

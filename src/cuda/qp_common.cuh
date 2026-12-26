@@ -1,15 +1,15 @@
 #ifndef SRC_CUDA_QP_COMMON_CUH_
 #define SRC_CUDA_QP_COMMON_CUH_
-// Parts of the inequality-constrained LQR: the cost augmented with weighted
-// constraint rows, the constraint values and the stationarity residual.
-// `Problem` is a struct with the field names of AdmmProblem.
+// Parts of the inequality-constrained LQR shared by the ADMM and the IPM.
+// `Problem` is AdmmProblem or IpmProblem, which use the same names for the
+// fields read here.
 // Block-cooperative: every thread of the block calls them with identical
 // arguments, and the arrays they write are visible to the whole block on
 // return.
 #include <cstddef>
 
 #include "common/math_util.h"
-#include "common/stationarity.h"
+#include "common/residuals.h"
 #include "cuda/linalg.cuh"
 
 namespace bocqp {
@@ -98,22 +98,26 @@ __device__ void ConstraintEval(const Problem<T, false>& prob, const T* x,
     __syncthreads();
 }
 
-// Stationarity of the original QP at the (x, u) of `prob`, with dynamics
-// multipliers mu, equality multipliers nu and inequality multipliers ksi
-// (block-reduced, NaN -> inf):
-//   x rows (k >= 1): Q x + S^T u + q - mu_k + A^T mu_{k+1} + M^T ksi (+ C^T
-//   nu) u rows:          (R + gamma I) u + S x + r + B^T mu_{k+1} + N^T ksi (+
-//   D^T nu)
+// Residuals of the stationarity, the dynamics and the equalities at the point v
+// with the constant terms c, and their scales (block-reduced, NaN -> inf). The
+// stationarity rows are
+//   x (k >= 1): Q x + S^T u + q - mu_k + A^T mu_{k+1} + M^T ksi + C^T nu
+//   u:          R u + S x + r + B^T mu_{k+1} + N^T ksi + D^T nu
 // (no S, A, C terms but C_K^T nu_K at the terminal stage; x_0 is fixed so its
-// rows are left out of the norms).
+// rows are left out). The caller adds the residuals of the inequalities
+// (prim_ineq, scale_prim_ineq, gap; 0 here) from w = M x + N u [horizon+1,
+// n_c], which is written last and may alias v.ksi. Of `prob`, only the matrices
+// and the dimensions are used.
 template <class T, template <class, bool> class Problem>
-__device__ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob,
-                                                 T gamma) {
+__device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
+                                           const KktPoint<T>& v,
+                                           const KktOffsets<T>& c, T* w) {
     const int horizon = prob.horizon;
     const int n_x = prob.n_x;
     const int n_u = prob.n_u;
     const int n_c = prob.n_c;
     const int n_h = prob.n_h;
+    const int n_h_K = prob.n_h_K;
     const int n_xu = n_x + n_u;
     const size_t sz_xx = static_cast<size_t>(n_x) * n_x;
     const size_t sz_xu = static_cast<size_t>(n_x) * n_u;
@@ -124,29 +128,31 @@ __device__ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob,
     const size_t sz_hx = static_cast<size_t>(n_h) * n_x;
     const size_t sz_hu = static_cast<size_t>(n_h) * n_u;
 
-    const T* x = prob.x;
-    const T* u = prob.u;
-    const T* mu = prob.mu;
-    const T* nu = prob.nu;
-    const T* ksi = prob.ksi;
+    const T* x = v.x;
+    const T* u = v.u;
+    const T* mu = v.mu;
+    const T* nu = v.nu;
+    const T* ksi = v.ksi;
 
-    T rmax = T(0), nmax = T(0);
+    // Stationarity, and the largest |x| and |u|
+    T rmax = T(0), nmax = T(0), vmax = T(0);
     for (int idx = threadIdx.x; idx < (horizon + 1) * n_xu; idx += blockDim.x) {
         const int k = idx / n_xu, col = idx % n_xu;
         const bool last = k == horizon;
         T hx = T(0), lin, ay = T(0);
         if (col < n_x) {
-            if (k == 0) continue;
             const int a = col;
+            vmax = fmax(vmax, NanToInf(fabs(x[k * n_x + a])));
+            if (k == 0) continue;
             for (int j = 0; j < n_x; ++j)
                 hx += prob.Q[k * sz_xx + a * n_x + j] * x[k * n_x + j];
-            lin = prob.q[k * n_x + a];
+            lin = c.q[k * n_x + a];
             ay = -mu[k * n_x + a];
             for (int j = 0; j < n_c; ++j)
                 ay += prob.M[k * sz_cx + j * n_x + a] * ksi[k * n_c + j];
             if (last) {
-                for (int j = 0; j < static_cast<int>(prob.n_h_K); ++j)
-                    ay += prob.C_K[j * n_x + a] * prob.nu_K[j];
+                for (int j = 0; j < n_h_K; ++j)
+                    ay += prob.C_K[j * n_x + a] * v.nu_K[j];
             } else {
                 for (int j = 0; j < n_u; ++j)
                     hx += prob.S[k * sz_ux + j * n_x + a] * u[k * n_u + j];
@@ -161,12 +167,12 @@ __device__ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob,
         } else {
             if (last) continue;
             const int a = col - n_x;
+            vmax = fmax(vmax, NanToInf(fabs(u[k * n_u + a])));
             for (int j = 0; j < n_u; ++j)
                 hx += prob.R[k * sz_uu + a * n_u + j] * u[k * n_u + j];
-            hx += gamma * u[k * n_u + a];
             for (int j = 0; j < n_x; ++j)
                 hx += prob.S[k * sz_ux + a * n_x + j] * x[k * n_x + j];
-            lin = prob.r[k * n_u + a];
+            lin = c.r[k * n_u + a];
             for (int j = 0; j < n_x; ++j)
                 ay += prob.B[k * sz_xu + j * n_u + a] * mu[(k + 1) * n_x + j];
             for (int j = 0; j < n_c; ++j)
@@ -180,7 +186,36 @@ __device__ Stationarity<T> CalculateStationarity(const Problem<T, false>& prob,
         rmax = fmax(rmax, NanToInf(res));
         nmax = fmax(nmax, fmax(fabs(hx), fmax(fabs(lin), fabs(ay))));
     }
-    return {la::BlockMax(rmax), la::BlockMax(nmax)};
+
+    // Dynamics and equalities: n_x + n_h rows per stage, then the terminal ones
+    const int n_xh = n_x + n_h;
+    T emax = T(0);
+    for (int idx = threadIdx.x; idx < horizon * n_xh; idx += blockDim.x) {
+        const int k = idx / n_xh, row = idx % n_xh;
+        const bool dyn = row < n_x;
+        const int i = dyn ? k * n_x + row : k * n_h + row - n_x;
+        const T* Lx = (dyn ? prob.A : prob.C) + static_cast<size_t>(i) * n_x;
+        const T* Lu = (dyn ? prob.B : prob.D) + static_cast<size_t>(i) * n_u;
+        T e = dyn ? c.b[i] - x[i + n_x] : c.d[i];
+        for (int j = 0; j < n_x; ++j) e += Lx[j] * x[k * n_x + j];
+        for (int j = 0; j < n_u; ++j) e += Lu[j] * u[k * n_u + j];
+        emax = fmax(emax, NanToInf(fabs(e)));
+    }
+    for (int idx = threadIdx.x; idx < n_h_K; idx += blockDim.x) {
+        T e = c.d_K[idx];
+        for (int j = 0; j < n_x; ++j)
+            e += prob.C_K[idx * n_x + j] * x[horizon * n_x + j];
+        emax = fmax(emax, NanToInf(fabs(e)));
+    }
+
+    Residuals<T> res{};
+    res.dual = la::BlockMax(rmax);
+    res.scale_dual = la::BlockMax(nmax);
+    res.prim_eq = la::BlockMax(emax);
+    res.scale_prim_eq = la::BlockMax(vmax);
+    // The barriers of BlockMax come after every read of v.ksi.
+    ConstraintEval(prob, x, u, w);
+    return res;
 }
 
 }  // namespace cuda

@@ -25,14 +25,18 @@ enum class RhoStrategy : int { kFixed = 0, kResidualBalancing = 1, kOsqp = 2 };
 template <class T>
 struct AdmmParameters {
     // Riccati Solver Parameters //
-    // Tikhonov regularization on R'
+    // Extra proximal weight on u, added to R' by the Riccati recursion. Like
+    // sigma, it changes the iterates, not the solution.
     T riccati_gamma = T(0);
     // Rank tolerance of the equality constraints (see Riccati::rank_tol)
     T riccati_rank_tol = T(0);
 
     // Tolerances
-    T abs_tol = T(1e-4);     // Absoulute stopping tolerance
-    T rel_tol = T(1e-4);     // Relative stopping tolerance
+    // An item is solved when every residual is at most abs_tol + rel_tol x its
+    // scale: the largest term of the stationarity rows for r_dual, the largest
+    // of |x|, |u| for r_prim_eq and of |M x + N u|, |z| for r_prim_ineq.
+    T abs_tol = T(1e-4);
+    T rel_tol = T(1e-4);
     int max_iter = 4000;     // Max. QP solver iterations
     T active_tol = T(1e-8);  // |ksi| above which a row at its bound is
                              // reported active
@@ -127,9 +131,10 @@ struct AdmmProblem {
     T* rho_bar;  // [n_batch] scalar penalty; <= 0 on entry means "use
                  // params.rho_init"
 
-    // Residuals
-    T* r_prim;  // [n_batch] last primal residual (inf-norm)
-    T* r_dual;  // [n_batch] last dual residual (inf-norm)
+    // Residuals at the last check (inf-norms)
+    T* r_dual;       // [n_batch] stationarity
+    T* r_prim_eq;    // [n_batch] dynamics and equalities
+    T* r_prim_ineq;  // [n_batch] inequalities, |M x + N u - z|
 
     // Logging
     int8_t* active;   // [n_batch, horizon+1, n_c] +1 upper-active, -1
@@ -213,8 +218,9 @@ struct AdmmProblem {
         s.rho_bar = rho_bar + i;
 
         // Residuals
-        s.r_prim = r_prim + i;
         s.r_dual = r_dual + i;
+        s.r_prim_eq = r_prim_eq + i;
+        s.r_prim_ineq = r_prim_ineq + i;
 
         // Logs
         s.active = active + i * (H + 1) * n_c;
@@ -288,8 +294,9 @@ void ForEachAdmmArray(AdmmProblemBatched<T>& p, F&& f) {
     f(p.z, N * (H + 1) * nc);
     f(p.rho, N * (H + 1) * nc);
     f(p.rho_bar, N);
-    f(p.r_prim, N);
     f(p.r_dual, N);
+    f(p.r_prim_eq, N);
+    f(p.r_prim_ineq, N);
     f(p.active, N * (H + 1) * nc);
     f(p.iters, N);
     f(p.status, N);
@@ -314,15 +321,6 @@ void ForEachAdmmArray(AdmmProblemBatched<T>& p, F&& f) {
     f(p.stat_hess_u, N * nu);
     f(p.stat_mult_u, N * nu);
 }
-
-// Convergence measures of one ADMM iterate (all inf-norms, NaN -> inf):
-//   r_prim = |M x + N u - z|,  norm_p = max(|M x + N u|, |z|),
-//   r_dual = |H x + q + A^T y| (Stationarity::res),
-//   norm_d = max(|H x|, |q|, |A^T y|) (Stationarity::norm).
-template <class T>
-struct Residuals {
-    T r_prim, r_dual, norm_p, norm_d;
-};
 
 // Generate a Riccati object with the augmented ADMM buffers
 template <class T, bool is_batched>
