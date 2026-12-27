@@ -77,6 +77,13 @@ solve. The Riccati solver follows the same pattern (`MakeRiccatiCpu`,
 `RiccatiFactorizeBatch`, `RiccatiSolveBatch`). The factorization only reads the
 matrices, so it can be followed by any number of solves with other vectors.
 
+If states, controls or constraint rows have very different sizes, set
+`params.ruiz_iters = 10`. The ADMM then solves a problem scaled by Ruiz
+equilibration; the tolerances and the solution stay in the original units. The
+problem data are scaled in place and restored exactly before the solve ends, so
+they must not be read while it runs. `IpmParameters` (`include/bocqp/ipm.h`) has
+the same field, with 3 as a good value. See `docs/ruiz_math.tex`.
+
 The recursion needs a cost that is positive semidefinite in `(x, u)`, positive
 definite in the controls the equalities leave free, and linearly independent
 equalities. `Riccati::status` tells per item what went wrong, if anything; the
@@ -130,7 +137,7 @@ src/cuda/        CUDA backend
 bindings/        nanobind module; python/bocqp is the Python package around it
 examples/        C++, CUDA and Python examples
 tests/           doctest suite
-docs/            derivation of the algorithms (solver_math.tex)
+docs/            derivation of the algorithms (solver_math.tex, ruiz_math.tex)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and code style.

@@ -25,6 +25,7 @@
 #include <nanobind/ndarray.h>
 
 #include "bocqp/riccati.h"
+#include "bocqp/scaling.h"
 
 namespace bocqp {
 namespace bindings {
@@ -118,6 +119,18 @@ void RiccatiFactorsFields(RiccatiFactors<T>& s, size_t N, size_t H, size_t nx,
     f("factors_vs", s.vs, {N, H, ns});
     f("factors_work", s.work,
       {N, RiccatiFactors<T>::WorkSize(nx, nu, nh, has_eq)});
+}
+
+// Every array of a QpScaling with its name and shape, as "scaling_...".
+template <class T, class F>
+void QpScalingFields(QpScaling<T>& s, size_t N, size_t H, size_t nx, size_t nu,
+                     size_t nc, size_t nh, size_t nh_K, F&& f) {
+    f("scaling_x", s.x, {N, H + 1, nx});
+    f("scaling_u", s.u, {N, H, nu});
+    f("scaling_h", s.h, {N, H, nh});
+    f("scaling_h_K", s.h_K, {N, nh_K});
+    f("scaling_c", s.c, {N, H + 1, nc});
+    f("scaling_cost", s.cost, {N});
 }
 
 // Python object for a factory-built struct template S (RiccatiBatch or

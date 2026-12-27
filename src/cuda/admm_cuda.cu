@@ -5,10 +5,12 @@
 #include "bocqp/admm.h"
 #include "common/math_util.h"
 #include "common/residuals.h"
+#include "common/scaling_util.h"
 #include "cuda/launch.cuh"
 #include "cuda/linalg.cuh"
 #include "cuda/qp_common.cuh"
 #include "cuda/riccati_single.cuh"
+#include "cuda/scaling.cuh"
 
 namespace bocqp {
 namespace cuda {
@@ -128,21 +130,25 @@ __device__ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     __syncthreads();
 }
 
-// Step 6 at the relaxed iterate. Overwrites the scratch buffer prob.tmp with
-// M x + N u. Block-uniform result.
+// Step 6 at the relaxed iterate, in the units of the original problem.
+// Overwrites the scratch buffer prob.tmp with M x + N u. `scaled` as in
+// CalculateResiduals. Block-uniform result.
 template <class T>
-__device__ Residuals<T> IterateResiduals(const AdmmProblemItem<T>& prob) {
+__device__ Residuals<T> IterateResiduals(const AdmmProblemItem<T>& prob,
+                                         bool scaled) {
     const int n_rows = (prob.horizon + 1) * prob.n_c;
     const T* w = prob.tmp;
     const T* z = prob.z;
     Residuals<T> r = CalculateResiduals(
         prob,
         KktPoint<T>{prob.x, prob.u, prob.mu, prob.nu, prob.nu_K, prob.ksi},
-        KktOffsets<T>{prob.q, prob.r, prob.b, prob.d, prob.d_K}, prob.tmp);
+        KktOffsets<T>{prob.q, prob.r, prob.b, prob.d, prob.d_K}, prob.tmp,
+        scaled);
     T e = T(0), scale = T(0);
     for (int idx = threadIdx.x; idx < n_rows; idx += blockDim.x) {
-        e = fmax(e, NanToInf(fabs(w[idx] - z[idx])));
-        scale = fmax(scale, fmax(fabs(w[idx]), fabs(z[idx])));
+        const T f = scaled ? T(1) / prob.scaling.c[idx] : T(1);
+        e = fmax(e, NanToInf(fabs(w[idx] - z[idx]) * f));
+        scale = fmax(scale, f * fmax(fabs(w[idx]), fabs(z[idx])));
     }
     r.prim_ineq = la::BlockMax(e);
     r.scale_prim_ineq = la::BlockMax(scale);
@@ -172,6 +178,33 @@ __device__ void AdmmActiveSet(const AdmmParameters<T>& params,
     __syncthreads();
 }
 
+// Before AdmmKernel with ruiz_iters > 0: computes the scales and replaces every
+// item by its scaled problem (docs/ruiz_math.tex). This and UnscaleKernel are
+// kernels of their own because their code in AdmmKernel slows its loop down,
+// even when it does not run.
+template <class T>
+__global__ void EquilibrateKernel(AdmmParameters<T> params,
+                                  AdmmProblemBatched<T> prob) {
+    const AdmmProblemItem<T> prob_i = prob.Item(blockIdx.x);
+    // AdmmKernel only fills the *_prev buffers and tmp later.
+    Equilibrate(prob_i, params.ruiz_iters,
+                KktRowNorms<T>{prob_i.x_prev, prob_i.u_prev, prob_i.mu_prev,
+                               prob_i.nu_prev, prob_i.nu_K_prev, prob_i.tmp});
+    ScaleAdmmProblem(prob_i, ScalingDirection::kScale, threadIdx.x, blockDim.x);
+}
+
+// After AdmmKernel with ruiz_iters > 0: takes the data and the solution back to
+// the original problem.
+template <class T>
+__global__ void UnscaleKernel(AdmmParameters<T> params,
+                              AdmmProblemBatched<T> prob) {
+    const AdmmProblemItem<T> prob_i = prob.Item(blockIdx.x);
+    ScaleAdmmProblem(prob_i, ScalingDirection::kUnscale, threadIdx.x,
+                     blockDim.x);
+    __syncthreads();
+    AdmmActiveSet(params, prob_i);
+}
+
 // One block per batch item runs the whole ADMM loop. All control flow is
 // block-uniform (scalars come from BlockMax), so there is no host
 // synchronisation.
@@ -189,6 +222,9 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
     // INITIALIZATION //
     // -------------- //
     const AdmmProblemItem<T> prob_i = prob.Item(i);
+
+    // With the equilibration, EquilibrateKernel has set the scales.
+    if (params.ruiz_iters <= 0) InitScales(prob_i, threadIdx.x, blockDim.x);
 
     // Update x, u, mu, nu_prev buffers (the warm start is the first proximal
     // point); RowRho's barrier publishes them.
@@ -266,7 +302,7 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
                                 it % params.rho_update_every == 0;
 
         if (!check_termination && !update_rho) continue;
-        res = IterateResiduals(prob_i);
+        res = IterateResiduals(prob_i, params.ruiz_iters > 0);
         if (!IsFinite(res)) {
             status = AdmmStatus::kFailed;
             break;
@@ -295,7 +331,8 @@ __global__ void AdmmKernel(AdmmParameters<T> params,
     // FINALIZE //
     // -------- //
     // rho, rho_bar, x, u, mu, nu, ksi and z are already in prob_i.
-    AdmmActiveSet(params, prob_i);
+    // With the equilibration, UnscaleKernel follows.
+    if (params.ruiz_iters <= 0) AdmmActiveSet(params, prob_i);
     if (threadIdx.x == 0) {
         *prob_i.iters = it > params.max_iter ? params.max_iter : it;
         *prob_i.status = static_cast<int32_t>(status);
@@ -318,8 +355,18 @@ void Run(const AdmmParameters<T>& params, const AdmmProblemBatched<T>& prob,
     CudaCheck(cudaGetDevice(&dev), "cudaGetDevice");
     const int n_threads = ThreadsPerItem(
         AdmmKernel<T>, static_cast<int>(prob.n_batch), n_dim, 0, dev);
+    const bool scaled = params.ruiz_iters > 0;
+    if (scaled) {
+        EquilibrateKernel<T>
+            <<<prob.n_batch, n_threads, 0, stream>>>(params, prob);
+        CudaCheck(cudaGetLastError(), "equilibrate kernel launch");
+    }
     AdmmKernel<T><<<prob.n_batch, n_threads, 0, stream>>>(params, prob);
     CudaCheck(cudaGetLastError(), "admm kernel launch");
+    if (scaled) {
+        UnscaleKernel<T><<<prob.n_batch, n_threads, 0, stream>>>(params, prob);
+        CudaCheck(cudaGetLastError(), "unscale kernel launch");
+    }
 }
 
 }  // namespace

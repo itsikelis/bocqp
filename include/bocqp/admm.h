@@ -4,6 +4,7 @@
 #include <cstdint>
 
 #include "bocqp/riccati.h"
+#include "bocqp/scaling.h"
 
 namespace bocqp {
 
@@ -64,6 +65,13 @@ struct AdmmParameters {
     // bounds rho_min.
     bool row_scaling = true;
     T rho_eq_scale = T(1e3);
+
+    // Iterations of the Ruiz equilibration of the problem (see QpScaling), >=
+    // 0; 0 turns it off. For problems whose states, controls or inequality rows
+    // have very different sizes; 10 is a good value. sigma, riccati_gamma and
+    // the rho parameters then apply to the scaled problem, the tolerances still
+    // to the original one.
+    int ruiz_iters = 0;
 };
 
 // QP problem plus the ADMM state, in/out (warm start). x, u are read on entry
@@ -128,7 +136,8 @@ struct AdmmProblem {
 
     // Rho
     T* rho;      // [n_batch, horizon+1, n_c] per-row penalty (output)
-    T* rho_bar;  // [n_batch] scalar penalty; <= 0 on entry means "use
+    T* rho_bar;  // [n_batch] scalar penalty, of the scaled problem with
+                 // ruiz_iters > 0; <= 0 on entry means "use
                  // params.rho_init"
 
     // Residuals at the last check (inf-norms)
@@ -152,6 +161,10 @@ struct AdmmProblem {
     // Inner LQR (see Riccati). The factors are kept between iterations: the
     // factorization is only recomputed when rho changes.
     RiccatiFactors<T> factors;
+
+    // Scaling of the last solve. The buffers above and below belong to the
+    // scaled problem.
+    QpScaling<T> scaling;
 
     T* x_prev;     // [n_batch, horizon+1, n_x]
     T* u_prev;     // [n_batch, horizon, n_u]
@@ -235,6 +248,7 @@ struct AdmmProblem {
         s.Sc = Sc + i * H * n_u * n_x;
 
         s.factors = factors.Item(i, H, n_x, n_u, n_h);
+        s.scaling = scaling.Item(i, H, n_x, n_u, n_c, n_h, n_h_K);
 
         s.x_prev = x_prev + i * (H + 1) * n_x;
         s.u_prev = u_prev + i * H * n_u;
@@ -308,6 +322,7 @@ void ForEachAdmmArray(AdmmProblemBatched<T>& p, F&& f) {
     f(p.Sc, N * H * nu * nx);
     // Inner LQR
     ForEachFactorsArray(p.factors, N, H, nx, nu, nh, nh > 0 || nh_K > 0, f);
+    ForEachScalingArray(p.scaling, N, H, nx, nu, nc, nh, nh_K, f);
     // Previous iterates and scratch
     f(p.x_prev, N * (H + 1) * nx);
     f(p.u_prev, N * H * nu);

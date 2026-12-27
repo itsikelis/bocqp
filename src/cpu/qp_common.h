@@ -22,6 +22,14 @@ T AbsMax(T acc, const T* v, int len) {
     return acc;
 }
 
+// The same with |v[idx]| w[idx].
+template <class T>
+T AbsMax(T acc, const T* v, const T* w, int len) {
+    for (int idx = 0; idx < len; ++idx)
+        acc = std::max(acc, NanToInf(std::abs(v[idx]) * w[idx]));
+    return acc;
+}
+
 // out += L^T diag(w) Rt, with L [n_c, n_l], Rt [n_c, n_r] and out [n_l, n_r]
 // row-major, as one rank-1 update per row c: out += (w_c L_c)^T Rt_c. There is
 // no intermediate diag(w) Rt (Eigen would put it in a heap temporary), and the
@@ -105,8 +113,10 @@ void ConstraintEval(const Problem<T, false>& prob, const T* x, const T* u,
 // the inequalities (prim_ineq, scale_prim_ineq, gap; 0 here) from w = M x + N u
 // [horizon+1, n_c], which is written last and may alias v.ksi. The rows are
 // also written to `out` when it is given, including the stationarity in x_0,
-// which is left out of the norms. Of `prob`, only the matrices, the dimensions
-// and the stat_* scratch are used.
+// which is left out of the norms. The norms and scales are those of the
+// original problem (docs/ruiz_math.tex, (12)), the rows in `out` those of the
+// scaled one. Of `prob`, only the matrices, the dimensions, the scaling and the
+// stat_* scratch are used.
 template <class T, template <class, bool> class Problem>
 Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
                                 const KktPoint<T>& v, const KktOffsets<T>& c,
@@ -127,20 +137,25 @@ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
     const size_t sz_hx = static_cast<size_t>(n_h) * n_x;
     const size_t sz_hu = static_cast<size_t>(n_h) * n_u;
 
+    const QpScaling<T>& s = prob.scaling;
+    const T cost = *s.cost;
+
     Residuals<T> res{};
 
     // Stationarity: per-stage terms of H v + lin + A^T y, in the problem's
     // buffers.
     VecMap<T> hx(prob.stat_hess_x, n_x), ay(prob.stat_mult_x, n_x);
     VecMap<T> hu(prob.stat_hess_u, n_u), au(prob.stat_mult_u, n_u);
-    auto acc = [&](const VecMap<T>& h, const T* lin, const VecMap<T>& a) {
+    auto acc = [&](const VecMap<T>& h, const T* lin, const VecMap<T>& a,
+                   const T* scale) {
         for (int j = 0; j < h.size(); ++j) {
-            res.dual =
-                std::max(res.dual, NanToInf(std::abs(h[j] + lin[j] + a[j])));
-            res.scale_dual =
-                std::max(res.scale_dual,
-                         std::max(std::abs(h[j]),
-                                  std::max(std::abs(lin[j]), std::abs(a[j]))));
+            const T f = T(1) / (cost * scale[j]);
+            res.dual = std::max(res.dual,
+                                NanToInf(std::abs(h[j] + lin[j] + a[j]) * f));
+            res.scale_dual = std::max(
+                res.scale_dual,
+                f * std::max(std::abs(h[j]),
+                             std::max(std::abs(lin[j]), std::abs(a[j]))));
         }
     };
     for (int k = out.x != nullptr ? 0 : 1; k <= horizon; ++k) {
@@ -165,7 +180,7 @@ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
                     ConstMatMap<T>(prob.C + k * sz_hx, n_h, n_x).transpose() *
                     ConstVecMap<T>(v.nu + k * n_h, n_h);
         }
-        if (k > 0) acc(hx, c.q + k * n_x, ay);
+        if (k > 0) acc(hx, c.q + k * n_x, ay, s.x + k * n_x);
         if (out.x != nullptr)
             VecMap<T>(out.x + k * n_x, n_x) =
                 hx + ConstVecMap<T>(c.q + k * n_x, n_x) + ay;
@@ -185,16 +200,16 @@ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
             au.noalias() +=
                 ConstMatMap<T>(prob.D + k * sz_hu, n_h, n_u).transpose() *
                 ConstVecMap<T>(v.nu + k * n_h, n_h);
-        acc(hu, c.r + k * n_u, au);
+        acc(hu, c.r + k * n_u, au, s.u + k * n_u);
         if (out.u != nullptr)
             VecMap<T>(out.u + k * n_u, n_u) =
                 hu + ConstVecMap<T>(c.r + k * n_u, n_u) + au;
     }
 
     // Dynamics and equalities, one row at a time: no buffer is needed when only
-    // the norm is.
-    auto eq_row = [&](T e, T* out_e) {
-        res.prim_eq = std::max(res.prim_eq, NanToInf(std::abs(e)));
+    // the norm is. f takes the row to the original problem.
+    auto eq_row = [&](T e, T f, T* out_e) {
+        res.prim_eq = std::max(res.prim_eq, NanToInf(std::abs(e) * f));
         if (out_e != nullptr) *out_e = e;
     };
     for (int k = 0; k < horizon; ++k) {
@@ -205,7 +220,7 @@ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
             const int row = k * n_x + j;
             eq_row(
                 c.b[row] - v.x[row + n_x] + A.row(j).dot(xk) + B.row(j).dot(uk),
-                out.b != nullptr ? out.b + row : nullptr);
+                s.x[row + n_x], out.b != nullptr ? out.b + row : nullptr);
         }
         if (n_h == 0) continue;
         ConstMatMap<T> C(prob.C + k * sz_hx, n_h, n_x),
@@ -213,16 +228,16 @@ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
         for (int j = 0; j < n_h; ++j) {
             const int row = k * n_h + j;
             eq_row(c.d[row] + C.row(j).dot(xk) + D.row(j).dot(uk),
-                   out.d != nullptr ? out.d + row : nullptr);
+                   T(1) / s.h[row], out.d != nullptr ? out.d + row : nullptr);
         }
     }
     ConstMatMap<T> C_K(prob.C_K, n_h_K, n_x);
     ConstVecMap<T> x_end(v.x + horizon * n_x, n_x);
     for (int j = 0; j < n_h_K; ++j)
-        eq_row(c.d_K[j] + C_K.row(j).dot(x_end),
+        eq_row(c.d_K[j] + C_K.row(j).dot(x_end), T(1) / s.h_K[j],
                out.d_K != nullptr ? out.d_K + j : nullptr);
-    res.scale_prim_eq =
-        AbsMax(AbsMax(T(0), v.x, (horizon + 1) * n_x), v.u, horizon * n_u);
+    res.scale_prim_eq = AbsMax(AbsMax(T(0), v.x, s.x, (horizon + 1) * n_x), v.u,
+                               s.u, horizon * n_u);
 
     ConstraintEval(prob, v.x, v.u, w);
     return res;

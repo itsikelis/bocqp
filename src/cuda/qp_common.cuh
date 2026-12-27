@@ -106,12 +106,15 @@ __device__ void ConstraintEval(const Problem<T, false>& prob, const T* x,
 // (no S, A, C terms but C_K^T nu_K at the terminal stage; x_0 is fixed so its
 // rows are left out). The caller adds the residuals of the inequalities
 // (prim_ineq, scale_prim_ineq, gap; 0 here) from w = M x + N u [horizon+1,
-// n_c], which is written last and may alias v.ksi. Of `prob`, only the matrices
-// and the dimensions are used.
+// n_c], which is written last and may alias v.ksi. The residuals and scales are
+// those of the original problem (docs/ruiz_math.tex, (12)); prob.scaling is
+// only read if `scaled`, as this takes measurable time. Of `prob`, only the
+// matrices, the dimensions and the scaling are used.
 template <class T, template <class, bool> class Problem>
 __device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
                                            const KktPoint<T>& v,
-                                           const KktOffsets<T>& c, T* w) {
+                                           const KktOffsets<T>& c, T* w,
+                                           bool scaled) {
     const int horizon = prob.horizon;
     const int n_x = prob.n_x;
     const int n_u = prob.n_u;
@@ -133,16 +136,19 @@ __device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
     const T* mu = v.mu;
     const T* nu = v.nu;
     const T* ksi = v.ksi;
+    const QpScaling<T>& s = prob.scaling;
+    const T cost = scaled ? *s.cost : T(1);
 
     // Stationarity, and the largest |x| and |u|
     T rmax = T(0), nmax = T(0), vmax = T(0);
     for (int idx = threadIdx.x; idx < (horizon + 1) * n_xu; idx += blockDim.x) {
         const int k = idx / n_xu, col = idx % n_xu;
         const bool last = k == horizon;
-        T hx = T(0), lin, ay = T(0);
+        T hx = T(0), lin, ay = T(0), scale;
         if (col < n_x) {
             const int a = col;
-            vmax = fmax(vmax, NanToInf(fabs(x[k * n_x + a])));
+            scale = scaled ? s.x[k * n_x + a] : T(1);
+            vmax = fmax(vmax, NanToInf(fabs(x[k * n_x + a]) * scale));
             if (k == 0) continue;
             for (int j = 0; j < n_x; ++j)
                 hx += prob.Q[k * sz_xx + a * n_x + j] * x[k * n_x + j];
@@ -167,7 +173,8 @@ __device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
         } else {
             if (last) continue;
             const int a = col - n_x;
-            vmax = fmax(vmax, NanToInf(fabs(u[k * n_u + a])));
+            scale = scaled ? s.u[k * n_u + a] : T(1);
+            vmax = fmax(vmax, NanToInf(fabs(u[k * n_u + a]) * scale));
             for (int j = 0; j < n_u; ++j)
                 hx += prob.R[k * sz_uu + a * n_u + j] * u[k * n_u + j];
             for (int j = 0; j < n_x; ++j)
@@ -182,9 +189,10 @@ __device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
                     ay += prob.D[k * sz_hu + j * n_u + a] * nu[k * n_h + j];
             }
         }
-        const T res = fabs(hx + lin + ay);
+        const T f = scaled ? T(1) / (cost * scale) : T(1);
+        const T res = fabs(hx + lin + ay) * f;
         rmax = fmax(rmax, NanToInf(res));
-        nmax = fmax(nmax, fmax(fabs(hx), fmax(fabs(lin), fabs(ay))));
+        nmax = fmax(nmax, f * fmax(fabs(hx), fmax(fabs(lin), fabs(ay))));
     }
 
     // Dynamics and equalities: n_x + n_h rows per stage, then the terminal ones
@@ -199,13 +207,16 @@ __device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
         T e = dyn ? c.b[i] - x[i + n_x] : c.d[i];
         for (int j = 0; j < n_x; ++j) e += Lx[j] * x[k * n_x + j];
         for (int j = 0; j < n_u; ++j) e += Lu[j] * u[k * n_u + j];
-        emax = fmax(emax, NanToInf(fabs(e)));
+        T f = T(1);
+        if (scaled) f = dyn ? s.x[i + n_x] : T(1) / s.h[i];
+        emax = fmax(emax, NanToInf(fabs(e) * f));
     }
     for (int idx = threadIdx.x; idx < n_h_K; idx += blockDim.x) {
         T e = c.d_K[idx];
         for (int j = 0; j < n_x; ++j)
             e += prob.C_K[idx * n_x + j] * x[horizon * n_x + j];
-        emax = fmax(emax, NanToInf(fabs(e)));
+        const T f = scaled ? T(1) / s.h_K[idx] : T(1);
+        emax = fmax(emax, NanToInf(fabs(e) * f));
     }
 
     Residuals<T> res{};

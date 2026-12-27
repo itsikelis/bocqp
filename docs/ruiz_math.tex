@@ -1,0 +1,380 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern,microtype}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools,bm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[hidelinks]{hyperref}
+
+% ---------- macros ----------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\T}{^{\top}}
+\newcommand{\D}{\Delta}
+\newcommand{\one}{\mathbf{1}}
+\newcommand{\had}{\circ}
+\newcommand{\bmat}[1]{\begin{bmatrix}#1\end{bmatrix}}
+\newcommand{\res}[1]{\phi_{#1}}            % KKT residuals
+\newcommand{\taubar}{\bar\tau}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator*{\rowmax}{rowmax}
+\newcommand{\Lx}{\Lambda^{x}}             % scales: states, controls, rows
+\newcommand{\Lu}{\Lambda^{u}}
+\newcommand{\Lb}{\Lambda^{b}}
+\newcommand{\Ld}{\Lambda^{d}}
+\newcommand{\Lg}{\Lambda^{g}}
+\newtheorem{proposition}{Proposition}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+\newcommand{\lb}{\underline g}
+\newcommand{\ub}{\bar g}
+\newcommand{\code}[1]{\texttt{#1}}
+\algrenewcommand\algorithmicrequire{\textbf{Input:}}
+\algrenewcommand\algorithmicensure{\textbf{Output:}}
+\algrenewcommand\algorithmiccomment[1]{\hfill{\small$\triangleright$ #1}}
+\newcommand{\fn}[1]{\textsc{#1}}
+\allowdisplaybreaks
+
+\title{Ruiz equilibration for optimal control QPs\\
+\large with a Riccati-based solver}
+\author{}
+\date{\vspace{-3em}}
+
+\begin{document}
+\maketitle
+
+\noindent These notes describe how the QPs of the ADMM and of the interior-point method (IPM) are scaled
+before they are solved. The method is the symmetric matrix equilibration of Ruiz~\cite{ruiz}, in the way
+OSQP~\cite{osqp} applies it to the KKT matrix, with one change: the Riccati recursion needs an identity in
+front of $x_{k+1}$ in the dynamics, which ties the scale of each dynamics row to that of the state it
+defines. The two solvers are used as they are, on the scaled data.
+
+\section{Problem and scaled problem}
+
+The problem and the notation are those of the notes on the interior-point method: with $x_k\in\R^{n_x}$
+and $u_k\in\R^{n_u}$,
+\begin{equation}\label{eq:qp}
+\begin{aligned}
+\min_{x,u}\quad & \sum_{k=0}^{K-1}\left(\frac12\bmat{u_k\\x_k}\T W_k\bmat{u_k\\x_k}
+   + r_k\T u_k+q_k\T x_k\right)+\frac12x_K\T Q_Kx_K+q_K\T x_K\\
+\text{s.t.}\quad
+ & x_0=0,\qquad x_{k+1}=A_kx_k+B_ku_k+b_k, && (\mu_{k+1})\\
+ & C_kx_k+D_ku_k+d_k=0,\qquad C_Kx_K+d_K=0, && (\nu_k)\\
+ & \lb_k\le M_kx_k+N_ku_k+n_k\le\ub_k,\qquad \lb_K\le M_Kx_K+n_K\le\ub_K, && (\xi_k)
+\end{aligned}
+\end{equation}
+where $W_k=\bmat{R_k&S_k\T\\S_k&Q_k}$ and the multipliers are in parentheses.
+
+\paragraph{Notation.} The scales are positive diagonal matrices: $\Lx_k=\diag(\lambda^x_k)$ and
+$\Lu_k=\diag(\lambda^u_k)$ for the variables, $\Lb_k$ for the dynamics row of $x_{k+1}$, $\Ld_k$ for the
+equalities and $\Lg_k$ for the inequalities. The scalar $c>0$ scales the cost. A hat marks the quantities
+of the scaled problem. The stage index is dropped when it is clear, and a superscript $+$ denotes stage
+$k+1$. Terms in $u$, $A$ and $B$ are absent at $k=K$.
+
+\paragraph{Scaled problem.} Substitute $x_k=\Lx_k\hat x_k$ and $u_k=\Lu_k\hat u_k$, multiply every constraint
+row by its scale, and the cost by $c$. The result has the form~\eqref{eq:qp} again, with the data
+\begin{equation}\label{eq:scaled}
+\begin{aligned}
+\hat Q&=c\,\Lx Q\Lx, & \hat S&=c\,\Lx S\Lu, & \hat R&=c\,\Lu R\Lu, & \hat q&=c\,\Lx q, & \hat r&=c\,\Lu r,\\
+\hat A&=\Lb A\Lx, & \hat B&=\Lb B\Lu, & \hat b&=\Lb b,\\
+\hat C&=\Ld C\Lx, & \hat D&=\Ld D\Lu, & \hat d&=\Ld d,\\
+\hat M&=\Lg M\Lx, & \hat N&=\Lg N\Lu, & \hat n&=\Lg n, & \hat{\lb}&=\Lg\lb, & \hat{\ub}&=\Lg\ub,
+\end{aligned}
+\end{equation}
+provided that the dynamics keep their form, which is the subject of the next section. Infinite bounds stay
+infinite.
+
+\section{The scale of the dynamics}
+
+With free scales, the dynamics become
+\begin{equation}
+\Lb_k\Lx_{k+1}\,\hat x_{k+1}=\hat A_k\hat x_k+\hat B_k\hat u_k+\hat b_k .
+\end{equation}
+The Riccati recursion eliminates $\hat x_{k+1}$ by substitution and never stores the matrix in front of it:
+it has to be the identity. Hence
+\begin{equation}\label{eq:tie}
+\Lb_k=(\Lx_{k+1})^{-1}.
+\end{equation}
+A free $\Lb$ would gain nothing here. Multiplying the dynamics by any other diagonal matrix, and
+then dividing by the matrix in front of $\hat x_{k+1}$ to recover the identity, leads back
+to~\eqref{eq:tie}.
+
+\section{The iteration}
+
+\subsection{Row norms}
+
+Ruiz's method scales a symmetric matrix $\mathcal K$ from both sides with the same diagonal matrix, and
+repeats
+\begin{equation}\label{eq:ruiz}
+\lambda_i\gets\lambda_i/\sqrt{\rho_i},\qquad \rho_i=\max_j\,\lvert\hat{\mathcal K}_{ij}\rvert .
+\end{equation}
+Here $\mathcal K$ is the KKT matrix of~\eqref{eq:qp}, whose rows are the stationarity conditions in $x$ and
+$u$ and the constraints. It never has to be assembled. Let $\rowmax$ be the vector of the largest absolute
+values of the rows of a matrix. The norms of the five kinds of rows are
+\begin{subequations}\label{eq:norms}
+\begin{align}
+\rho^x_k&=\rowmax\bmat{\hat Q_k&\hat S_k&\hat A_k\T&\hat C_k\T&\hat M_k\T&I},\qquad k\ge1,\label{eq:rx}\\
+\rho^u_k&=\rowmax\bmat{\hat R_k&\hat S_k\T&\hat B_k\T&\hat D_k\T&\hat N_k\T},\\
+\rho^b_k&=\rowmax\bmat{\hat A_k&\hat B_k&I},\label{eq:rb}\\
+\rho^d_k&=\rowmax\bmat{\hat C_k&\hat D_k},\\
+\rho^g_k&=\rowmax\bmat{\hat M_k&\hat N_k}.
+\end{align}
+\end{subequations}
+The state $x_0=0$ is fixed, so its columns multiply zero. They are left out of~\eqref{eq:norms}, that is,
+$\hat Q_0,\hat S_0,\hat A_0,\hat C_0,\hat M_0$ count as zero, and $\Lx_0=I$.
+
+\subsection{Tied update}
+
+The controls, the equalities and the inequalities are updated with~\eqref{eq:ruiz}. For the states, the free
+updates of $\lambda^x_{k+1}$ and $\lambda^b_k$ would be
+\begin{equation}
+\bar\lambda^x=\lambda^x\,(\rho^x_{k+1})^{-1/2},\qquad
+\bar\lambda^b=\lambda^b\,(\rho^b_k)^{-1/2},
+\end{equation}
+elementwise, and break~\eqref{eq:tie}. The closest scales that satisfy it, in the logarithm, minimize
+\begin{equation}
+(\log\lambda-\log\bar\lambda^x)^2+(-\log\lambda-\log\bar\lambda^b)^2
+\end{equation}
+over $\lambda$. The solution is $\lambda=\sqrt{\bar\lambda^x/\bar\lambda^b}$. With $\lambda^b=1/\lambda^x$
+before the update, this is
+\begin{equation}\label{eq:tied}
+\lambda^x_{k+1}\gets\lambda^x_{k+1}\left(\frac{\rho^b_k}{\rho^x_{k+1}}\right)^{1/4}.
+\end{equation}
+At a fixed point, $\rho^u=\rho^d=\rho^g=1$, as in the method of Ruiz, but $\rho^x_{k+1}=\rho^b_k$. The two
+norms of a state are balanced and need not be $1$: they are at least $1$ because of the identity.
+
+\paragraph{Rows that are left alone.} A row whose norm is zero up to a tolerance, or not finite, keeps its
+scale. Examples are the inequality rows at $k=0$ that involve only $x_0$, and data with infinite or
+undefined entries, which the solvers have to report as a failure.
+
+\section{Cost scaling}\label{sec:cost}
+
+The scale of the cost is that of OSQP~\cite{osqp}. Let $w_j$ be the inf-norms of the columns of
+the scaled cost matrix without the factor $c$, over the $K(n_x+n_u)$ variables other than $x_0$. After every
+update of the other scales,
+\begin{equation}\label{eq:cost}
+c\gets\frac{1}{\max\bigl(\operatorname{mean}_j w_j,\ \|\Lx q\|_\infty,\ \|\Lu r\|_\infty\bigr)} .
+\end{equation}
+The factor $c$ enters~\eqref{eq:norms} through $\hat Q,\hat S,\hat R$ in the next iteration. Only the IPM
+uses it. In the ADMM, $c=1$ (Section~\ref{sec:effect}).
+
+\section{Back to the original problem}
+
+The Lagrangian of the scaled problem is $c$ times that of~\eqref{eq:qp}, which gives the multipliers. With
+the slacks $s$ of the IPM and $z$ of the ADMM,
+\begin{equation}\label{eq:back}
+\begin{gathered}
+x=\Lx\hat x,\qquad u=\Lu\hat u,\qquad s=(\Lg)^{-1}\hat s,\qquad z=(\Lg)^{-1}\hat z,\\
+\mu=\frac1c(\Lx)^{-1}\hat\mu,\qquad \nu=\frac1c\Ld\hat\nu,\qquad \xi=\frac1c\Lg\hat\xi .
+\end{gathered}
+\end{equation}
+A warm start goes the other way. The residuals of the KKT conditions follow in the same way:
+\begin{equation}\label{eq:res}
+\begin{gathered}
+\res{x}=\frac1c(\Lx)^{-1}\hat{\res{}}_x,\qquad
+\res{u}=\frac1c(\Lu)^{-1}\hat{\res{}}_u,\qquad
+\res{b}=\Lx_{k+1}\hat{\res{}}_b,\\
+\res{d}=(\Ld)^{-1}\hat{\res{}}_d,\qquad
+\res{l}=(\Lg)^{-1}\hat{\res{}}_l,\qquad
+\res{h}=(\Lg)^{-1}\hat{\res{}}_h,\qquad
+\taubar=\frac1c\,\hat{\taubar} .
+\end{gathered}
+\end{equation}
+The convergence tests use~\eqref{eq:res}, and the same factors for the terms the relative tolerance is
+compared to. The tolerances therefore keep their meaning, whatever the scales.
+
+\section{Effect on the two solvers}\label{sec:effect}
+
+Both solvers satisfy the dynamics and the equalities through the Riccati recursion, which is exact up to
+rounding. This limits what a scaling can change.
+
+\begin{proposition}\label{prop:admm}
+In exact arithmetic, the ADMM on the scaled problem, with proximal weight $\hat\sigma$ and penalties
+$\hat\rho$, produces the iterates of the ADMM on~\eqref{eq:qp} with the penalties
+\begin{equation}\label{eq:rho}
+\rho=\frac1c(\Lg)^2\hat\rho
+\end{equation}
+and the proximal weights $\frac1c\hat\sigma(\Lx)^{-2}$ on $x$ and $\frac1c\hat\sigma(\Lu)^{-2}$ on $u$.
+\end{proposition}
+\begin{proof}
+Insert~\eqref{eq:scaled} and~\eqref{eq:back} into the augmented cost of the scaled problem. The cost is $c$
+times the original one. For one inequality row,
+\begin{equation*}
+\tfrac12\hat\rho\bigl(\hat M\hat x+\hat N\hat u-\hat z+\hat\xi/\hat\rho\bigr)^2
+=\tfrac c2\rho\bigl(Mx+Nu-z+\xi/\rho\bigr)^2,
+\end{equation*}
+and the proximal terms transform in the same way. The LQRs of the two iterations are thus equivalent. The
+relaxation is linear, and the projection onto an interval commutes with the scaling of its row.
+\end{proof}
+
+\begin{proposition}\label{prop:ipm}
+In exact arithmetic, the IPM on the scaled problem, with weight $\hat\delta$, produces the iterates of the
+IPM on~\eqref{eq:qp} with one weight per row,
+\begin{equation}\label{eq:delta}
+\delta=c\,(\Lg)^{-2}\hat\delta,
+\end{equation}
+started from $s=(\Lg)^{-1}\hat s$ and $\xi=\frac1c\Lg\hat\xi$.
+\end{proposition}
+\begin{proof}
+The Newton system is linear in the step, and every equation of the scaled system is a multiple of the
+original one. In the equations of the slacks, $\Lg(M\D x+N\D u-\D s_l)+\hat\delta\,\D\hat\xi_l=-\hat{\res{}}_l$
+with $\D\hat\xi_l=c(\Lg)^{-1}\D\xi_l$ gives~\eqref{eq:delta}. The products $s\had\xi$ of all rows change by
+the same factor $c$, so the centering parameter is the same, and so is the step length, which only depends
+on the ratios of $s,\xi$ to their steps.
+\end{proof}
+
+\noindent Three consequences:
+\begin{itemize}\setlength{\itemsep}{2pt}
+\item \textbf{The scales of the variables} hardly change the iterates: $\Lx,\Lu$ only enter the ADMM through
+  the small weight $\hat\sigma$, and the IPM not at all. They matter for the rounding errors, for the rank
+  decisions of the equality constraints, and because $\Lg$ is computed together with them.
+\item \textbf{The scales of the inequality rows} do the work. In the ADMM they turn one penalty
+  $\bar\rho$ into the penalties~\eqref{eq:rho}, adapted to the size of each row. In the IPM they adapt the
+  starting point and $\delta$.
+\item \textbf{The cost scale} of the ADMM is equivalent to a change of $\bar\rho$ and $\hat\sigma$. The
+  penalty is adapted during the solve anyway, and a large terminal cost makes $c$ very small and $\rho$ very
+  large. In the IPM, $c$ sets the size of the first multipliers, $\frac1c\Lg\one$. This helps when the
+  multipliers of the solution are as large as the cost, for instance when the terminal cost pulls the state
+  to a point that it cannot reach.
+\end{itemize}
+
+\section{Algorithms}
+
+\begin{algorithm}[H]
+\caption{\fn{Equilibrate}: scales of the problem}\label{alg:ruiz}
+\begin{algorithmic}[1]
+\Require problem data of~\eqref{eq:qp}; number of iterations $j_{\max}$
+\Ensure $\Lx,\Lu,\Ld,\Lg,c$
+\State $\Lx,\Lu,\Ld,\Lg\gets I$;\quad $c\gets1$
+\For{$j=1,\dots,j_{\max}$}
+  \State $\rho^x,\rho^u,\rho^b,\rho^d,\rho^g\gets\Call{RowNorms}{\Lx,\Lu,\Ld,\Lg,c}$
+     \Comment{\eqref{eq:norms}}
+  \State $\lambda^u\gets\lambda^u/\sqrt{\rho^u}$;\quad $\lambda^d\gets\lambda^d/\sqrt{\rho^d}$;\quad
+     $\lambda^g\gets\lambda^g/\sqrt{\rho^g}$ \Comment{elementwise}
+  \State $\lambda^x_{k+1}\gets\lambda^x_{k+1}\,(\rho^b_k/\rho^x_{k+1})^{1/4}$,\quad $k=0,\dots,K-1$
+     \Comment{\eqref{eq:tied}}
+  \State update $c$ with~\eqref{eq:cost} \Comment{IPM only}
+\EndFor
+\State round all scales to powers of two \Comment{Section~\ref{sec:impl}}
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[H]
+\caption{Solution with equilibration}\label{alg:solve}
+\begin{algorithmic}[1]
+\State $\Lx,\Lu,\Ld,\Lg,c\gets\Call{Equilibrate}{}$
+\State scale the data with~\eqref{eq:scaled} and~\eqref{eq:tie}, and the warm start with the inverse
+  of~\eqref{eq:back}
+\State run the ADMM or the IPM, with the convergence test in terms of~\eqref{eq:res}
+\State unscale the solution with~\eqref{eq:back} and the data with the inverse of~\eqref{eq:scaled}
+  \Comment{also after a failure}
+\end{algorithmic}
+\end{algorithm}
+
+\section{Implementation in \texorpdfstring{\code{bocqp}}{bocqp}}\label{sec:impl}
+
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Notes & \code{bocqp}\\
+\midrule
+$K$, $S$ & \code{horizon}, transpose of \code{S} (stored as $n_u\times n_x$)\\
+$\lambda^x,\ \lambda^u$ & \code{scaling.x}, \code{scaling.u}\\
+$\lambda^d$ & \code{scaling.h}, and \code{scaling.h\_K} at $k=K$\\
+$\lambda^g,\ c$ & \code{scaling.c}, \code{scaling.cost}\\
+$j_{\max}$ & \code{ruiz\_iters}; $0$ turns the scaling off\\
+\eqref{eq:cost} & \code{IpmParameters::scale\_cost}\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}\setlength{\itemsep}{2pt}
+\item \textbf{Powers of two.} The problem is scaled in place, without a copy of the data. The scales are
+  rounded to the nearest power of two, so multiplying and dividing by them is exact and the data are
+  restored bit for bit, unless an entry leaves the range of normal numbers. To prevent this, the exponents
+  are limited to $\pm20$, and to $\pm30$ for $c$. The rounding costs little: an entry of the
+  scaled matrix changes by at most a factor of $2$, or $2\sqrt2$ with $c$.
+\item \textbf{Independent rows.} \fn{RowNorms} computes each entry of~\eqref{eq:norms} from the blocks of its
+  own row. No two rows write to the same place, so on the GPU the threads of a block share the rows without
+  synchronization.
+\item \textbf{Memory.} Only the scales are stored. The norms go to buffers of the solvers that are not in use
+  before the first iteration.
+\item \textbf{Parameters.} The parameters of the solvers apply to the scaled problem: $\bar\rho$ and $\sigma$ in
+  the ADMM, $\delta$ and the starting point in the IPM. The tolerances apply to the original one. The ADMM
+  returns the penalties of the rows as in~\eqref{eq:rho}, and $\bar\rho$ as it is.
+\end{itemize}
+
+\section{Numerical check}
+
+\paragraph{Units.} Batches of 64 random strictly convex QPs with some infinite bounds were solved on the
+CPU, first as they are and then in other units: every state, control, equality row and inequality row, and
+the cost, was multiplied by its own random factor between $1/f$ and $f$. Problem A has $K=20$, $n_x=6$,
+$n_u=3$, one equality and four inequality rows per stage; problem B has $K=50$, $n_x=12$, $n_u=4$, two
+equalities and eight inequality rows. The tolerances, absolute and relative, are $10^{-6}$ in \code{float64}
+and $10^{-4}$ in \code{float32}. The ADMM runs $j_{\max}=10$ iterations of Algorithm~\ref{alg:ruiz} and at
+most 4000 of its own, the IPM $j_{\max}=3$ and at most 50, with the cost scale. The table gives the number of
+problems solved and, in parentheses, the mean number of iterations on these.
+
+\begin{center}
+\begin{tabular}{@{}llrcccc@{}}
+\toprule
+& & & \multicolumn{2}{c}{ADMM} & \multicolumn{2}{c}{IPM}\\
+\cmidrule(lr){4-5}\cmidrule(l){6-7}
+Problem & Precision & $f$ & Off & On & Off & On\\
+\midrule
+A & \code{float64} & 1   & 63 (584)  & 63 (492) & 64 (7.7)  & 64 (7.9)\\
+A & \code{float64} & 10  & 14 (2755) & 64 (549) & 64 (10.0) & 64 (8.2)\\
+A & \code{float64} & 100 & 0         & 64 (645) & 64 (13.0) & 64 (8.9)\\
+A & \code{float32} & 1   & 64 (265)  & 64 (265) & 64 (6.5)  & 64 (6.6)\\
+A & \code{float32} & 10  & 48 (2253) & 64 (282) & 64 (8.7)  & 64 (7.0)\\
+A & \code{float32} & 100 & 0         & 64 (301) & 64 (11.7) & 64 (7.6)\\
+\midrule
+B & \code{float64} & 1   & 59 (1314) & 59 (1170) & 64 (9.5)  & 64 (9.8)\\
+B & \code{float64} & 10  & 2 (3646)  & 54 (1424) & 64 (9.9)  & 64 (10.0)\\
+B & \code{float64} & 100 & 0         & 51 (1867) & 64 (12.8) & 64 (10.1)\\
+B & \code{float32} & 1   & 64 (612)  & 64 (635)  & 64 (7.9)  & 64 (8.1)\\
+B & \code{float32} & 10  & 57 (2044) & 64 (718)  & 64 (8.0)  & 64 (8.0)\\
+B & \code{float32} & 100 & 0         & 64 (821)  & 63 (10.2) & 64 (7.4)\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+With the equilibration, both solvers become nearly independent of the units. In good units it changes
+little, so it is off by default.
+
+\paragraph{Large terminal cost.} The second test has 32 double integrators in three dimensions with bounds
+on the acceleration and the velocity, $K=50$. The terminal cost is $w$ times the stage cost and pulls to a
+position that is out of reach. The IPM runs in \code{float64} with its default parameters.
+
+\begin{center}
+\begin{tabular}{@{}rccc@{}}
+\toprule
+$w$ & Off & On, $c=1$ & On\\
+\midrule
+$1$    & 32 (7.2)  & 32 (7.2)  & 32 (8.0)\\
+$10^2$ & 32 (11.7) & 32 (12.1) & 32 (10.4)\\
+$10^4$ & 32 (28.9) & 32 (28.4) & 32 (13.9)\\
+$10^6$ & 1 (50.0)  & 30 (43.3) & 32 (12.3)\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Limits.} The equilibration does not change the convergence test or the update of $\bar\rho$ of the
+ADMM. With a very large terminal cost, the relative tolerance on the stationarity, which is proportional to
+the largest term over the whole horizon, is too loose for the other stages, and the ADMM can stop too early,
+with and without the equilibration. The update of $\bar\rho$ can also fail to settle: on one item of the test
+suite, equilibrated from units with $f=100$, $\bar\rho$ alternates between two values and the ADMM never
+converges, while it does with a fixed $\bar\rho$.
+
+\begin{thebibliography}{9}\setlength{\itemsep}{2pt}
+\bibitem{ruiz} D.~Ruiz. A scaling algorithm to equilibrate both rows and columns norms in matrices.
+Technical Report RAL-TR-2001-034, Rutherford Appleton Laboratory, 2001.
+\bibitem{osqp} B.~Stellato, G.~Banjac, P.~Goulart, A.~Bemporad, S.~Boyd. OSQP: an operator splitting solver
+for quadratic programs. \emph{Mathematical Programming Computation}, 12(4):637--672, 2020.
+\end{thebibliography}
+
+\end{document}

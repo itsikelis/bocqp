@@ -71,6 +71,8 @@ void AdmmFields(AdmmProblemBatched<T>& p, F&& f) {
     f("Sc", p.Sc, {N, H, nu, nx});
     // Inner LQR (see RiccatiFactors)
     RiccatiFactorsFields(p.factors, N, H, nx, nu, nh, nh > 0 || nh_K > 0, f);
+    // Scaling of the last solve (see QpScaling)
+    QpScalingFields(p.scaling, N, H, nx, nu, nc, nh, nh_K, f);
     // Previous iterates and scratch
     f("x_prev", p.x_prev, {N, H + 1, nx});
     f("u_prev", p.u_prev, {N, H, nu});
@@ -135,6 +137,8 @@ void Check(const Params& p) {
           p.rho_eq_scale > 0))
         throw std::invalid_argument(
             "need rb_mu >= 1, rb_tau > 1, osqp_thr >= 1, rho_eq_scale > 0");
+    if (p.ruiz_iters < 0)
+        throw std::invalid_argument("ruiz_iters must be >= 0");
 }
 
 // The parameters in the problem's precision (a copy on the stack).
@@ -160,6 +164,7 @@ AdmmParameters<T> Cast(const Params& d) {
     p.osqp_thr = T(d.osqp_thr);
     p.row_scaling = d.row_scaling;
     p.rho_eq_scale = T(d.rho_eq_scale);
+    p.ruiz_iters = d.ruiz_iters;
     return p;
 }
 
@@ -219,7 +224,8 @@ void BindAdmm(nb::module_& m) {
         .def_rw("rb_tau", &Params::rb_tau)
         .def_rw("osqp_thr", &Params::osqp_thr)
         .def_rw("row_scaling", &Params::row_scaling)
-        .def_rw("rho_eq_scale", &Params::rho_eq_scale);
+        .def_rw("rho_eq_scale", &Params::rho_eq_scale)
+        .def_rw("ruiz_iters", &Params::ruiz_iters);
 
     nb::class_<AdmmHandle> cls(
         m, "AdmmProblem",

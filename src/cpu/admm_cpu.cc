@@ -8,10 +8,12 @@
 #include "bocqp/riccati.h"
 #include "common/math_util.h"
 #include "common/residuals.h"
+#include "common/scaling_util.h"
 #include "cpu/linalg.h"
 #include "cpu/parallel.h"
 #include "cpu/qp_common.h"
 #include "cpu/riccati_single.h"
+#include "cpu/scaling.h"
 
 namespace bocqp {
 namespace cpu {
@@ -119,8 +121,8 @@ void AdmmProjectUpdate(const AdmmParameters<T>& params,
     }
 }
 
-// Step 6 at the relaxed iterate. Overwrites the scratch buffer prob.tmp with
-// M x + N u.
+// Step 6 at the relaxed iterate, in the units of the original problem.
+// Overwrites the scratch buffer prob.tmp with M x + N u.
 template <class T>
 Residuals<T> IterateResiduals(const AdmmProblemItem<T>& prob) {
     const int n_rows = (prob.horizon + 1) * prob.n_c;
@@ -131,10 +133,12 @@ Residuals<T> IterateResiduals(const AdmmProblemItem<T>& prob) {
         KktPoint<T>{prob.x, prob.u, prob.mu, prob.nu, prob.nu_K, prob.ksi},
         KktOffsets<T>{prob.q, prob.r, prob.b, prob.d, prob.d_K}, prob.tmp);
     for (int idx = 0; idx < n_rows; ++idx) {
+        const T f = T(1) / prob.scaling.c[idx];
         r.prim_ineq =
-            std::max(r.prim_ineq, NanToInf(std::abs(w[idx] - z[idx])));
-        r.scale_prim_ineq = std::max(
-            r.scale_prim_ineq, std::max(std::abs(w[idx]), std::abs(z[idx])));
+            std::max(r.prim_ineq, NanToInf(std::abs(w[idx] - z[idx]) * f));
+        r.scale_prim_ineq =
+            std::max(r.scale_prim_ineq,
+                     f * std::max(std::abs(w[idx]), std::abs(z[idx])));
     }
     return r;
 }
@@ -182,6 +186,15 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
             // INITIALIZATION //
             // -------------- //
             const AdmmProblemItem<T> prob_i = prob.Item(i);
+
+            // Ruiz equilibration. The *_prev buffers and tmp are free until
+            // the copies below. From here on, prob_i is the scaled problem.
+            Equilibrate(
+                prob_i, params.ruiz_iters, /*scale_cost=*/false,
+                KktRowNorms<T>{prob_i.x_prev, prob_i.u_prev, prob_i.mu_prev,
+                               prob_i.nu_prev, prob_i.nu_K_prev, prob_i.tmp});
+            if (params.ruiz_iters > 0)
+                ScaleAdmmProblem(prob_i, ScalingDirection::kScale, 0, 1);
 
             // Update x, u, mu, nu_prev buffers (the warm start is the first
             // proximal point)
@@ -280,6 +293,8 @@ void Run(const AdmmParameters<T>& params, const AdmmProblem<T>& prob) {
             // FINALIZE //
             // -------- //
             // rho, rho_bar, x, u, mu, nu, ksi and z are already in prob_i.
+            if (params.ruiz_iters > 0)
+                ScaleAdmmProblem(prob_i, ScalingDirection::kUnscale, 0, 1);
             AdmmActiveSet(params, prob_i);
             *prob_i.iters = it > params.max_iter ? params.max_iter : it;
             *prob_i.status = static_cast<int32_t>(status);
