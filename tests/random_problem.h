@@ -4,7 +4,8 @@
 // dynamics, and is feasible by construction: the stage equalities and the
 // inequality bounds are built around an anchor trajectory that satisfies the
 // dynamics. The cost is random, so the optimum is not the anchor and some
-// bounds are active at the solution.
+// bounds are active at the solution. The problems are well scaled; with
+// `units` > 1 they are written in badly chosen units instead.
 #ifndef TESTS_RANDOM_PROBLEM_H_
 #define TESTS_RANDOM_PROBLEM_H_
 
@@ -261,6 +262,63 @@ inline RandomData RandomBatch(const ProblemDims& dims, uint64_t seed) {
     return p;
 }
 
+// Rewrites the batch in other units: every state, control, equality row and
+// inequality row, and the cost, is multiplied by its own factor in [1 / units,
+// units], the same for all stages and items.
+inline void ChangeUnits(const ProblemDims& dims, double units, uint64_t seed,
+                        RandomData* p) {
+    Rng rng(seed);
+    const double range = std::log(units);
+    auto draw = [&](size_t n) {
+        std::vector<double> f(n);
+        for (double& v : f) v = std::exp(rng.Uniform(-range, range));
+        return f;
+    };
+    auto inverse = [](std::vector<double> f) {
+        for (double& v : f) v = 1.0 / v;
+        return f;
+    };
+    // a[.., rows, cols] <- f diag(row) a diag(col)
+    auto matrix = [](std::vector<double>* a, double f,
+                     const std::vector<double>& row,
+                     const std::vector<double>& col) {
+        for (size_t idx = 0; idx < a->size(); ++idx)
+            (*a)[idx] *=
+                f * row[idx / col.size() % row.size()] * col[idx % col.size()];
+    };
+    const std::vector<double> one(1, 1.0),
+        x = draw(dims.n_x), u = draw(dims.n_u), h = draw(dims.n_h),
+        h_K = draw(dims.n_h_K), c = draw(dims.n_c), x_inv = inverse(x),
+        u_inv = inverse(u);
+    const double cost = draw(1)[0];
+    matrix(&p->A, 1.0, x, x_inv);
+    matrix(&p->B, 1.0, x, u_inv);
+    matrix(&p->b, 1.0, one, x);
+    matrix(&p->Q, cost, x_inv, x_inv);
+    matrix(&p->q, cost, one, x_inv);
+    matrix(&p->R, cost, u_inv, u_inv);
+    matrix(&p->r, cost, one, u_inv);
+    matrix(&p->S, cost, u_inv, x_inv);
+    matrix(&p->C, 1.0, h, x_inv);
+    matrix(&p->D, 1.0, h, u_inv);
+    matrix(&p->d, 1.0, one, h);
+    matrix(&p->C_K, 1.0, h_K, x_inv);
+    matrix(&p->d_K, 1.0, one, h_K);
+    matrix(&p->M, 1.0, c, x_inv);
+    matrix(&p->N, 1.0, c, u_inv);
+    matrix(&p->n, 1.0, one, c);
+    matrix(&p->lb, 1.0, one, c);
+    matrix(&p->ub, 1.0, one, c);
+}
+
+// The batch of MakeRandom*.
+inline RandomData MakeData(const ProblemDims& dims, uint64_t seed,
+                           double units) {
+    RandomData data = RandomBatch(dims, seed);
+    if (units > 1.0) ChangeUnits(dims, units, seed, &data);
+    return data;
+}
+
 // Calls f(field, data) for every problem array of prob and the matching array
 // of data.
 template <class Problem, class F>
@@ -289,12 +347,13 @@ void ForEachProblemArray(const Problem& prob, const RandomData& data, F&& f) {
 
 // MakeAdmmCpu with the problem fields filled with a random batch (drawn in
 // double, then rounded to T, so the float and double batches of a seed are
-// the same problem up to rounding). The solver state is a cold start. Release
-// with FreeAdmmCpu.
+// the same problem up to rounding). The solver state is a cold start. With
+// units > 1, the problem is in bad units (see ChangeUnits). Release with
+// FreeAdmmCpu.
 template <class T>
-AdmmProblemBatched<T> MakeRandomAdmmCpu(const ProblemDims& d,
-                                        uint64_t seed = 0) {
-    const internal::RandomData data = internal::RandomBatch(d, seed);
+AdmmProblemBatched<T> MakeRandomAdmmCpu(const ProblemDims& d, uint64_t seed = 0,
+                                        double units = 1.0) {
+    const internal::RandomData data = internal::MakeData(d, seed, units);
     AdmmProblemBatched<T> prob = MakeAdmmCpu<T>(d.n_batch, d.horizon, d.n_x,
                                                 d.n_u, d.n_c, d.n_h, d.n_h_K);
     internal::ForEachProblemArray(prob, data,
@@ -310,8 +369,9 @@ AdmmProblemBatched<T> MakeRandomAdmmCpu(const ProblemDims& d,
 // Release with FreeAdmmCuda.
 template <class T>
 AdmmProblemBatched<T> MakeRandomAdmmCuda(const ProblemDims& d,
-                                         uint64_t seed = 0) {
-    const internal::RandomData data = internal::RandomBatch(d, seed);
+                                         uint64_t seed = 0,
+                                         double units = 1.0) {
+    const internal::RandomData data = internal::MakeData(d, seed, units);
     AdmmProblemBatched<T> prob = MakeAdmmCuda<T>(d.n_batch, d.horizon, d.n_x,
                                                  d.n_u, d.n_c, d.n_h, d.n_h_K);
     internal::ForEachProblemArray(

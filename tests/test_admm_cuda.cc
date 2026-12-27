@@ -2,9 +2,11 @@
 // backend is driven through its host API (MakeAdmmCuda, Admm with a stream,
 // cudaMemcpy). OSQP solves the host copy of the same seed's batch. The test
 // passes with a message when no CUDA device is available.
+#include <algorithm>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -13,6 +15,7 @@
 #include "tests/cases.h"
 #include "tests/kkt.h"
 #include "tests/random_problem.h"
+#include "tests/scaling_helpers.h"
 #include "tests/solve_osqp.h"
 
 namespace bocqp {
@@ -197,6 +200,105 @@ TEST_CASE_TEMPLATE("Admm CUDA riccati_gamma", T, float, double) {
         CheckSolved(host, Tolerance<T>::kSolver);
         FreeAdmmCpu(host);
     }
+}
+
+// Copies every array of a device problem into a host problem of the same
+// dimensions.
+template <class T>
+void DownloadProblem(AdmmProblemBatched<T> host, AdmmProblemBatched<T> prob) {
+    std::vector<void*> dst;
+    ForEachAdmmArray(host, [&](auto& ptr, size_t) { dst.push_back(ptr); });
+    size_t a = 0;
+    ForEachAdmmArray(prob, [&](auto& ptr, size_t n) {
+        using Ptr = std::remove_reference_t<decltype(ptr)>;
+        CopyToHost(static_cast<Ptr>(dst[a++]), ptr, n);
+    });
+}
+
+// The scales of both backends must agree up to one rounding step.
+template <class T>
+void CheckSameScales(AdmmProblemBatched<T> a, AdmmProblemBatched<T> b) {
+    std::vector<T> v[2];
+    auto collect = [](AdmmProblemBatched<T>* p, std::vector<T>* out) {
+        ForEachScalingArray(p->scaling, p->n_batch, p->horizon, p->n_x, p->n_u,
+                            p->n_c, p->n_h, p->n_h_K,
+                            [out](const T* ptr, size_t n) {
+                                out->insert(out->end(), ptr, ptr + n);
+                            });
+    };
+    collect(&a, &v[0]);
+    collect(&b, &v[1]);
+    T ratio = T(1);
+    for (size_t j = 0; j < v[0].size(); ++j)
+        ratio = std::max({ratio, v[0][j] / v[1][j], v[1][j] / v[0][j]});
+    CHECK_LE(ratio, T(2));
+}
+
+// As the CPU test of the same name.
+TEST_CASE_TEMPLATE("Admm CUDA ruiz", T, float, double) {
+    if (!HaveCudaDevice()) {
+        MESSAGE("no CUDA device, skipped");
+        return;
+    }
+    for (size_t c = 0; c < kCases.size(); ++c) {
+        for (const double units : {1.0, BadUnits(c)}) {
+            INFO(kCases[c].ToString() << " units " << units);
+            const AdmmParameters<T> params = RuizParameters<T>();
+            AdmmProblemBatched<T> host =
+                MakeRandomAdmmCpu<T>(kCases[c], /*seed=*/c, units);
+            AdmmProblemBatched<T> cpu =
+                MakeRandomAdmmCpu<T>(kCases[c], /*seed=*/c, units);
+            AdmmProblemBatched<T> prob =
+                MakeRandomAdmmCuda<T>(kCases[c], /*seed=*/c, units);
+            const ProblemData<T> data = CopyData(host);
+            Admm(params, prob, /*stream=*/nullptr);
+            CudaCheck(cudaDeviceSynchronize(), "Admm");
+            DownloadProblem(host, prob);
+            FreeAdmmCuda(prob);
+            CheckSolved(host, Tolerance<T>::kSolver);
+            CheckEqualities(host, params);
+            CheckDataUnchanged(host, data);
+            CheckRowPenalties(host);
+            CheckSlacks(host);
+            Admm(params, cpu);
+            CheckSameScales(host, cpu);
+            FreeAdmmCpu(cpu);
+            FreeAdmmCpu(host);
+        }
+    }
+}
+
+// As the CPU test of the same name.
+TEST_CASE_TEMPLATE("Admm CUDA ruiz restores the data", T, float, double) {
+    if (!HaveCudaDevice()) {
+        MESSAGE("no CUDA device, skipped");
+        return;
+    }
+    AdmmProblemBatched<T> host =
+        MakeRandomAdmmCpu<T>(kCases[7], /*seed=*/7, /*units=*/100.0);
+    BreakItems(host);
+    const ProblemData<T> data = CopyData(host);
+    AdmmProblemBatched<T> prob =
+        MakeRandomAdmmCuda<T>(kCases[7], /*seed=*/7, /*units=*/100.0);
+    const size_t N = host.n_batch, H = host.horizon, n_x = host.n_x,
+                 n_u = host.n_u;
+    CopyToDevice(prob.R, host.R, N * H * n_u * n_u);
+    CopyToDevice(prob.A, host.A, N * H * n_x * n_x);
+    CopyToDevice(prob.M, host.M, N * (H + 1) * host.n_c * n_x);
+    AdmmParameters<T> params = RuizParameters<T>();
+    params.max_iter = 3;
+    Admm(params, prob, /*stream=*/nullptr);
+    CudaCheck(cudaDeviceSynchronize(), "Admm");
+    DownloadProblem(host, prob);
+    FreeAdmmCuda(prob);
+    CheckDataUnchanged(host, data);
+    for (size_t i = 0; i < N; ++i) {
+        INFO("item " << i);
+        const AdmmStatus expected =
+            i < kBrokenItems ? AdmmStatus::kFailed : AdmmStatus::kMaxIter;
+        CHECK(host.status[i] == static_cast<int32_t>(expected));
+    }
+    FreeAdmmCpu(host);
 }
 
 }  // namespace

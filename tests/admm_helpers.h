@@ -26,6 +26,20 @@ AdmmParameters<T> LooseParameters() {
     return params;
 }
 
+// With the equilibration.
+template <class T>
+AdmmParameters<T> RuizParameters() {
+    AdmmParameters<T> params = TestParameters<T>();
+    params.ruiz_iters = 10;
+    return params;
+}
+
+// Units (see ChangeUnits) in which Admm solves all items of kCases[c] with
+// RuizParameters. In the last case 100 is too much: the update of rho_bar
+// alternates between two values on item 7 and never converges, while a fixed
+// rho_bar solves it.
+inline double BadUnits(size_t c) { return c == 8 ? 30.0 : 100.0; }
+
 // Warm start that violates the dynamics and the equalities; x_0 stays 0. The
 // cost is scaled down and z matches x, so that the other residuals are small
 // from the start and only r_prim_eq can hold the solver back.
@@ -74,6 +88,47 @@ void CheckEqualities(const AdmmProblemBatched<T>& prob,
         const double violation = std::max(kkt.dynamics, kkt.equality);
         CHECK_LE(std::abs(*p.r_prim_eq - violation), rounding);
         CHECK_LE(violation, params.abs_tol + params.rel_tol * scale + rounding);
+    }
+}
+
+// r_prim_ineq must be the distance of z from M x + N u, all as returned.
+template <class T>
+void CheckSlacks(const AdmmProblemBatched<T>& prob) {
+    for (size_t i = 0; i < prob.n_batch; ++i) {
+        const AdmmProblemItem<T> p = prob.Item(i);
+        double distance = 0.0, scale = 1.0;
+        for (size_t row = 0; row < (p.horizon + 1) * p.n_c; ++row) {
+            const size_t k = row / p.n_c;
+            double w = 0.0;
+            for (size_t j = 0; j < p.n_x; ++j)
+                w += static_cast<double>(p.M[row * p.n_x + j]) *
+                     p.x[k * p.n_x + j];
+            for (size_t j = 0; j < p.n_u && k < p.horizon; ++j)
+                w += static_cast<double>(p.N[row * p.n_u + j]) *
+                     p.u[k * p.n_u + j];
+            internal::AbsMax(&scale, w);
+            internal::AbsMax(&distance, w - p.z[row]);
+        }
+        INFO("item " << i);
+        CHECK_LE(std::abs(*p.r_prim_ineq - distance),
+                 1e3 * std::numeric_limits<T>::epsilon() * scale);
+    }
+}
+
+// The penalties of the rows are returned in the units of the original problem:
+// rho_bar, which belongs to the scaled one, times the squared scale of the row.
+// All rows need a finite bound and lb < ub.
+template <class T>
+void CheckRowPenalties(const AdmmProblemBatched<T>& prob) {
+    for (size_t i = 0; i < prob.n_batch; ++i) {
+        const AdmmProblemItem<T> p = prob.Item(i);
+        bool ok = true;
+        for (size_t row = 0; row < (p.horizon + 1) * p.n_c; ++row) {
+            const T c = p.scaling.c[row];
+            ok = ok && p.rho[row] == *p.rho_bar * c * c;
+        }
+        INFO("item " << i);
+        CHECK(ok);
     }
 }
 
