@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "bocqp/admm.h"
+#include "bocqp/ipm.h"
 
 namespace bocqp {
 namespace test {
@@ -356,6 +357,21 @@ AdmmProblemBatched<T> MakeRandomAdmmCpu(const ProblemDims& d, uint64_t seed = 0,
     const internal::RandomData data = internal::MakeData(d, seed, units);
     AdmmProblemBatched<T> prob = MakeAdmmCpu<T>(d.n_batch, d.horizon, d.n_x,
                                                 d.n_u, d.n_c, d.n_h, d.n_h_K);
+    internal::ForEachProblemArray(prob, data,
+                                  [](T* dst, const std::vector<double>& src) {
+                                      std::copy(src.begin(), src.end(), dst);
+                                  });
+    return prob;
+}
+
+// As MakeRandomAdmmCpu, for the IPM: the same seed gives the same batch.
+// Release with FreeIpmCpu.
+template <class T>
+IpmProblemBatched<T> MakeRandomIpmCpu(const ProblemDims& d, uint64_t seed = 0,
+                                      double units = 1.0) {
+    const internal::RandomData data = internal::MakeData(d, seed, units);
+    IpmProblemBatched<T> prob = MakeIpmCpu<T>(d.n_batch, d.horizon, d.n_x,
+                                              d.n_u, d.n_c, d.n_h, d.n_h_K);
     internal::ForEachProblemArray(prob, data,
                                   [](T* dst, const std::vector<double>& src) {
                                       std::copy(src.begin(), src.end(), dst);

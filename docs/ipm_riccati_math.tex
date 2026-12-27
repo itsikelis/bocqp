@@ -1,0 +1,444 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern,microtype}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools,bm}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage[hidelinks]{hyperref}
+
+% ---------- macros ----------
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\T}{^{\top}}
+\newcommand{\D}{\Delta}
+\newcommand{\one}{\mathbf{1}}
+\newcommand{\had}{\circ}
+\newcommand{\bmat}[1]{\begin{bmatrix}#1\end{bmatrix}}
+\newcommand{\res}[1]{\phi_{#1}}            % KKT residuals
+\newcommand{\lres}[1]{e_{#1}}              % residuals of the linear system
+\newcommand{\aff}{\mathrm{aff}}
+\newcommand{\taubar}{\bar\tau}
+\newcommand{\nrefine}{n_{\mathrm{ref}}}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\chol}{chol}
+\newtheorem{proposition}{Proposition}
+\theoremstyle{remark}
+\newtheorem*{remark}{Remark}
+\newcommand{\lb}{\underline g}
+\newcommand{\ub}{\bar g}
+\newcommand{\code}[1]{\texttt{#1}}
+\algrenewcommand\algorithmicrequire{\textbf{Input:}}
+\algrenewcommand\algorithmicensure{\textbf{Output:}}
+\algrenewcommand\algorithmiccomment[1]{\hfill{\small$\triangleright$ #1}}
+\newcommand{\fn}[1]{\textsc{#1}}
+\allowdisplaybreaks
+
+\title{Interior-point method for inequality-constrained LQ problems\\
+\large with a square-root Riccati recursion}
+\author{}
+\date{\vspace{-3em}}
+
+\begin{document}
+\maketitle
+
+\noindent These notes extend the equality-constrained square-root Riccati solver to inequality
+constraints with a primal--dual interior-point method (IPM) and Mehrotra's
+predictor--corrector~\cite{mehrotra}. Each iteration solves an equality-constrained LQ problem. The
+Riccati solver is used as it is: one full factorization and two solves per iteration. Its derivation is
+in the notes on the equality-constrained recursion, which builds on~\cite{vanroye,hpipm}.
+
+\section{Problem and optimality conditions}
+
+With $x_k\in\R^{n_x}$ and $u_k\in\R^{n_u}$, consider
+\begin{equation}\label{eq:qp}
+\begin{aligned}
+\min_{x,u}\quad & \sum_{k=0}^{K-1}\left(\frac12\bmat{u_k\\x_k}\T W_k\bmat{u_k\\x_k}
+   + r_k\T u_k+q_k\T x_k\right)+\frac12x_K\T Q_Kx_K+q_K\T x_K\\
+\text{s.t.}\quad
+ & x_0=0,\qquad x_{k+1}=A_kx_k+B_ku_k+b_k, && (\mu_{k+1})\\
+ & C_kx_k+D_ku_k+d_k=0,\qquad C_Kx_K+d_K=0, && (\nu_k)\\
+ & \lb_k\le M_kx_k+N_ku_k+n_k\le\ub_k,\qquad \lb_K\le M_Kx_K+n_K\le\ub_K, && (\xi_k)
+\end{aligned}
+\end{equation}
+where $W_k=\bmat{R_k&S_k\T\\S_k&Q_k}$ and the multipliers are in parentheses. A nonzero initial state
+$\bar x_0$ is imposed through the data of stage $0$ ($b_0\to b_0+A_0\bar x_0$, and similarly for $r_0$,
+$d_0$ and $n_0$). Bounds may be infinite. Let $m$ be the number of finite bounds and
+$J_k=\bmat{N_k&M_k}$, with $J_K=M_K$.
+
+\paragraph{Assumptions.} (i) $W_k\succ0$ and $Q_K\succ0$; (ii) the equality constraints
+have full row rank; (iii) some point satisfies all equalities, and all inequalities strictly. By (iii),
+$\lb<\ub$ in every row: a row with equal bounds must be written as an equality in $C,D,d$.
+
+\paragraph{Notation.} The product $\had$ and the quotient of two vectors are elementwise, and $\one$ is
+the vector of ones. The stage index is dropped when it is clear, and a superscript $+$ denotes stage
+$k+1$. Terms in $u$, $A$ and $B$ are absent at $k=K$. The subscripts $l$ and $u$ of
+$s,\xi,\Theta,r$ denote the lower and upper bound; the
+residual of the upper bound is called $\res{h}$, because $\res{u}$ is the stationarity in $u$. For an infinite bound, the corresponding
+multiplier, weight, residual and steps are zero, and the bound is left out of all sums and minima.
+
+\paragraph{KKT conditions.} Introduce slacks $s_l,s_u\ge0$ and multipliers $\xi_l,\xi_u\ge0$ for the two
+bounds, and let
+\begin{equation}\label{eq:gxi}
+g=Mx+Nu+n,\qquad \xi=\xi_u-\xi_l .
+\end{equation}
+The KKT conditions of~\eqref{eq:qp} are
+\begin{subequations}\label{eq:kkt}
+\begin{align}
+\res{u}&:=Ru+S\T x+r+B\T\mu^++D\T\nu+N\T\xi=0,\label{eq:kktu}\\
+\res{x}&:=Qx+Su+q+A\T\mu^++C\T\nu+M\T\xi-\mu=0,\qquad k\ge1,\label{eq:kktx}\\
+\res{b}&:=Ax+Bu+b-x^+=0,\\
+\res{d}&:=Cx+Du+d=0,\\
+\res{l}&:=g-\lb-s_l=0,\\
+\res{h}&:=g-\ub+s_u=0,\\
+&\phantom{:=}\ s_l\had\xi_l=0,\quad s_u\had\xi_u=0,\qquad s_l,s_u,\xi_l,\xi_u\ge0.\label{eq:comp}
+\end{align}
+\end{subequations}
+There is no stationarity condition at $x_0$, which is fixed. Everything except the complementarity
+condition~\eqref{eq:comp} is linear.
+
+\section{Relaxed complementarity}
+
+Condition~\eqref{eq:comp} states that each bound is either inactive (zero multiplier) or active
+(zero slack), which gives up to $2^m$ combinations. An IPM avoids this choice by solving
+\begin{equation}\label{eq:relaxed}
+s_l\had\xi_l=\tau\one,\qquad s_u\had\xi_u=\tau\one,\qquad s_l,s_u,\xi_l,\xi_u>0,
+\end{equation}
+for a decreasing sequence $\tau\to0$. This is the optimality condition of the problem in which the
+bounds are replaced by the barrier $-\tau\sum_i\log s_i$ over all slacks. For each $\tau>0$ the relaxed
+system has one primal solution, and these solutions form the \emph{central path}, which leads to the
+solution of~\eqref{eq:qp}. The progress of an iterate is measured by
+\begin{equation}\label{eq:mu}
+\taubar=\frac{s_l\T\xi_l+s_u\T\xi_u}{m}.
+\end{equation}
+
+\section{The Newton step}
+
+\subsection{Linearization}
+
+Let $r_l,r_u$ be the complementarity residuals. Their basic form is $s_l\had\xi_l-\tau\one$ and
+$s_u\had\xi_u-\tau\one$; the corrector of Section~\ref{sec:ipm} modifies them. The Newton step satisfies
+\begin{subequations}\label{eq:newton}
+\begin{align}
+R\D u+S\T\D x+B\T\D\mu^++D\T\D\nu+N\T\D\xi&=-\res{u},\label{eq:nu}\\
+Q\D x+S\D u+A\T\D\mu^++C\T\D\nu+M\T\D\xi-\D\mu&=-\res{x},\label{eq:nx}\\
+A\D x+B\D u-\D x^+&=-\res{b},\label{eq:nb}\\
+C\D x+D\D u&=-\res{d},\label{eq:nd}\\
+M\D x+N\D u-\D s_l+\delta\,\D\xi_l&=-\res{l},\label{eq:nl}\\
+M\D x+N\D u+\D s_u-\delta\,\D\xi_u&=-\res{h},\label{eq:nh}\\
+\xi_l\had\D s_l+s_l\had\D\xi_l&=-r_l,\label{eq:ncl}\\
+\xi_u\had\D s_u+s_u\had\D\xi_u&=-r_u,\label{eq:ncu}
+\end{align}
+\end{subequations}
+with $\D\xi=\D\xi_u-\D\xi_l$ and $\D x_0=0$, since every iterate has $x_0=0$. The exact Newton step has
+$\delta=0$. A small $\delta>0$ adds a proximal term on the multipliers, centred at the current iterate. It
+changes the path of the iterates but not the solution: if $\D=0$ solves~\eqref{eq:newton}, then all
+residuals are zero for any $\delta$.
+
+\subsection{Elimination of the slacks and inequality multipliers}
+
+Define the weights
+\begin{equation}\label{eq:theta}
+\boxed{\;\Theta_l=\diag\!\left(\frac{1}{s_l/\xi_l+\delta}\right),\qquad
+\Theta_u=\diag\!\left(\frac{1}{s_u/\xi_u+\delta}\right),\qquad \Theta=\Theta_l+\Theta_u\;}
+\end{equation}
+and let $\D g=M\D x+N\D u$. Solving~\eqref{eq:ncl} and~\eqref{eq:ncu} for the slack steps and inserting
+them in~\eqref{eq:nl} and~\eqref{eq:nh} gives
+\begin{subequations}\label{eq:recover}
+\begin{align}
+\D\xi_l&=-\Theta_l\left(\D g+\res{l}+r_l/\xi_l\right), &
+\D s_l&=\D g+\res{l}+\delta\,\D\xi_l,\\
+\D\xi_u&=\phantom{-}\Theta_u\left(\D g+\res{h}-r_u/\xi_u\right), &
+\D s_u&=-\D g-\res{h}+\delta\,\D\xi_u .
+\end{align}
+\end{subequations}
+For $\delta=0$ the weights are the usual $\xi/s$. Subtracting the two multiplier steps,
+\begin{equation}\label{eq:gamma}
+\D\xi=\Theta\,\D g+\gamma,\qquad
+\gamma=\Theta_l\left(\res{l}+r_l/\xi_l\right)+\Theta_u\left(\res{h}-r_u/\xi_u\right).
+\end{equation}
+Substituting this in~\eqref{eq:nu} and~\eqref{eq:nx} leaves
+\begin{equation}\label{eq:reduced}
+\bmat{0\\\D\mu}=\widetilde W\bmat{\D u\\\D x}+\bmat{\tilde r\\\tilde q}
+ +\bmat{B\T\\A\T}\D\mu^++\bmat{D\T\\C\T}\D\nu ,
+\end{equation}
+with the augmented cost
+\begin{equation}\label{eq:aug}
+\boxed{\;
+\begin{gathered}
+\widetilde R=R+N\T\Theta N,\qquad
+\widetilde S=S+M\T\Theta N,\qquad
+\widetilde Q=Q+M\T\Theta M,\\
+\tilde r=\res{u}+N\T\gamma,\qquad
+\tilde q=\res{x}+M\T\gamma
+\end{gathered}\;}
+\end{equation}
+or, in short, $\widetilde W=W+J\T\Theta J$. At the last stage only $\widetilde Q_K$ and $\tilde q_K$ exist.
+
+\begin{proposition}\label{prop:wellposed}
+Under assumptions (i) and (ii), for any positive slacks and multipliers and any $\delta\ge0$, the
+system~\eqref{eq:newton} has a unique solution.
+\end{proposition}
+\begin{proof}
+Since $\Theta\succeq0$, $\widetilde W_k\succeq W_k\succ0$ and $\widetilde Q_K\succeq Q_K\succ0$. The
+reduced problem is therefore strictly convex with equality constraints of full row rank, so its
+KKT system has a unique solution. Then~\eqref{eq:recover} determines the remaining steps.
+\end{proof}
+
+\subsection{Solution with the Riccati recursion}\label{sec:riccati}
+
+Equations~\eqref{eq:reduced}, \eqref{eq:nb} and~\eqref{eq:nd} are the KKT conditions of an
+equality-constrained LQ problem in $(\D x,\D u)$ with multipliers $(\D\mu,\D\nu)$. It is the
+problem that the Riccati solver already handles, with the following data:
+\begin{center}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & Read by the factorization & Read by the solve only\\
+\midrule
+Riccati solver & $A,B,C,D,\ R,S,Q$ & $r,q,b,d$\\
+Newton step & $A,B,C,D,\ \widetilde R,\widetilde S,\widetilde Q$ &
+$\tilde r,\tilde q,\res{b},\res{d}$\\
+\bottomrule
+\end{tabular}
+\end{center}
+The solve also reads the matrices, so it must be given the augmented ones as well. The
+factorization depends on $\Theta$ but not on $r_l,r_u$. It is therefore computed once per
+iteration and shared by the predictor and the corrector.
+
+\begin{remark}
+The split of the equality constraints inside the factorization depends only on $A,B,C,D$ and could be
+computed once per QP. This is an optimization that does not change the iterates. It is
+not used here: the full factorization is called at every iteration.
+\end{remark}
+
+\section{The interior-point iteration}\label{sec:ipm}
+
+\subsection{Predictor and corrector}
+
+\paragraph{Predictor.} The affine step $\D^{\aff}$ aims directly at $\tau=0$:
+\begin{equation}\label{eq:pred}
+r_l=s_l\had\xi_l,\qquad r_u=s_u\had\xi_u .
+\end{equation}
+Let $\alpha_{\aff}\in(0,1]$ be the largest step that keeps the slacks and multipliers nonnegative. The gap
+that this step would reach determines the centering parameter,
+\begin{equation}\label{eq:sigma}
+\taubar_{\aff}=\frac1m\sum_{j\in\{l,u\}}
+(s_j+\alpha_{\aff}\D s_j^{\aff})\T(\xi_j+\alpha_{\aff}\D\xi_j^{\aff}),\qquad
+\sigma=\left(\frac{\taubar_{\aff}}{\taubar}\right)^{3}.
+\end{equation}
+
+\paragraph{Corrector.} The exact expansion of $(s_j+\D s_j)\had(\xi_j+\D\xi_j)=\sigma\taubar\one$
+contains the product $\D s_j\had\D\xi_j$, which~\eqref{eq:ncl} and~\eqref{eq:ncu} neglect. The corrector
+estimates it with the predictor:
+\begin{equation}\label{eq:corr}
+r_j=s_j\had\xi_j+\D s_j^{\aff}\had\D\xi_j^{\aff}-\sigma\taubar\one,\qquad j\in\{l,u\}.
+\end{equation}
+
+\subsection{Step length}
+
+Let $v$ collect all slacks and multipliers $s_l,s_u,\xi_l,\xi_u$. With $\eta=0.995$, for example, the step is
+\begin{equation}\label{eq:alpha}
+\alpha=\min(1,\eta\,\alpha_{\max}),\qquad
+\alpha_{\max}=\min_{i:\,\D v_i<0}\frac{-v_i}{\D v_i},
+\end{equation}
+where a minimum over an empty set is $+\infty$. This keeps all slacks and multipliers positive.
+
+\begin{proposition}\label{prop:contraction}
+If all variables are updated with the same step $\alpha$, then
+\begin{align*}
+(\res{u},\res{x},\res{b},\res{d})&\longrightarrow(1-\alpha)\,(\res{u},\res{x},\res{b},\res{d}),\\
+\res{l}&\longrightarrow(1-\alpha)\res{l}-\alpha\delta\,\D\xi_l,\\
+\res{h}&\longrightarrow(1-\alpha)\res{h}+\alpha\delta\,\D\xi_u .
+\end{align*}
+If instead the primal variables $(x,u,s_l,s_u)$ use $\alpha_p$ and the multipliers use $\alpha_d$, the
+stationarity residuals become
+\begin{equation*}
+(1-\alpha_d)\bmat{\res{u}\\\res{x}}+(\alpha_p-\alpha_d)\,W\bmat{\D u\\\D x}.
+\end{equation*}
+\end{proposition}
+\begin{proof}
+The residuals are affine in the variables, so the first claim follows from~\eqref{eq:newton}
+multiplied by $\alpha$. For the second, the stationarity residuals change by $\alpha_p$ times the
+$W$-terms plus $\alpha_d$ times the multiplier terms, and by~\eqref{eq:nu}--\eqref{eq:nx} the
+multiplier terms equal $-(\res{u},\res{x})$ minus the $W$-terms.
+\end{proof}
+
+A common step therefore guarantees that the stationarity residual decreases, and it is used here.
+
+\subsection{Ill-conditioning and the role of \texorpdfstring{$\delta$}{delta}}\label{sec:delta}
+
+For an active bound, the slack goes to zero while the multiplier stays positive, so $\xi/s\to\infty$ and
+the factorization becomes ill-conditioned. With $\delta>0$, every diagonal entry of $\Theta_l$ and
+$\Theta_u$ lies between $0$ and $1/\delta$. By Proposition~\ref{prop:contraction}, the price is
+the terms in $\delta$ in $\res{l}$ and $\res{h}$, which vanish as the steps do.
+
+The system is solved for the step $\D$ rather than for the new iterate. The two are equivalent in
+exact arithmetic. In floating point, the error of a direct solve is relative to the iterate, which
+does not shrink, while the error of a step is relative to $\D\to0$, and recomputing the residuals at
+each iteration corrects earlier errors.
+
+\subsection{Iterative refinement (optional)}
+
+Rounding errors in $\D$ can be reduced with the existing factorization. Moving the right-hand sides
+of~\eqref{eq:newton} to the left gives the residual $e(\D)$ of the linear system, for example
+\begin{equation}\label{eq:linres}
+\begin{aligned}
+e_u&=\res{u}+R\D u+S\T\D x+B\T\D\mu^++D\T\D\nu+N\T\D\xi,\\
+e_l&=\res{l}+\D g-\D s_l+\delta\,\D\xi_l,\qquad
+e_{c,l}=r_l+\xi_l\had\D s_l+s_l\had\D\xi_l,
+\end{aligned}
+\end{equation}
+and similarly for the other rows. Solving~\eqref{eq:newton} again with $e(\D)$ in place of
+$(\res{},r_l,r_u)$ gives a correction that is added to $\D$, and kept only if it reduces
+$\|e\|_\infty$. The residual uses the original $R,S,Q$, since $\Theta$ already acts through $\D\xi$.
+Refinement is off by default; one round after the corrector is an option if problems fail to converge in
+single precision.
+
+\section{Algorithms}
+
+Operations are applied at every stage. \fn{RiccatiFactorize} and \fn{RiccatiSolve} are the existing
+functions of the solver.
+
+\begin{algorithm}[H]
+\caption{\fn{IPM}: predictor--corrector interior-point method}\label{alg:ipm}
+\begin{algorithmic}[1]
+\Require problem data of~\eqref{eq:qp}; tolerances $\epsilon_{\text{abs}},\epsilon_{\text{rel}}$; $\delta\ge0$; $\eta=0.995$
+\Ensure $x,u,\mu,\nu,\xi$
+\State $x,u,\mu,\nu\gets0$;\quad $s_l,s_u,\xi_l,\xi_u\gets\one$ \Comment{or a warm start with $x_0=0$}
+\For{$j=1,\dots,j_{\max}$}
+  \State compute the residuals $\phi$ from~\eqref{eq:kkt} and $\taubar$ from~\eqref{eq:mu}
+  \If{$\phi$ and $\taubar$ meet the tolerances (Section~\ref{sec:termination})} \Return $x,u,\mu,\nu,\xi_u-\xi_l$ \EndIf
+  \Statex \hspace{\algorithmicindent}\textit{Matrices}
+  \State compute $\Theta_l,\Theta_u,\Theta$ from~\eqref{eq:theta}
+  \State $\widetilde R,\widetilde S,\widetilde Q\gets\Call{AugmentQuadratic}{\Theta}$ \Comment{\eqref{eq:aug}}
+  \State $\mathcal F\gets\Call{RiccatiFactorize}{A,B,C,D,\widetilde R,\widetilde S,\widetilde Q}$
+     \Comment{once per iteration}
+  \Statex \hspace{\algorithmicindent}\textit{Predictor}
+  \State $r_l\gets s_l\had\xi_l$;\quad $r_u\gets s_u\had\xi_u$
+  \State $\D^{\aff}\gets\Call{NewtonStep}{\mathcal F,\phi,r_l,r_u}$
+  \State $\alpha_{\aff}\gets\Call{StepSearch}{\D^{\aff},1}$
+  \State compute $\sigma$ from~\eqref{eq:sigma}
+  \Statex \hspace{\algorithmicindent}\textit{Corrector, same factorization}
+  \State compute $r_l,r_u$ from~\eqref{eq:corr}
+  \State $\D\gets\Call{NewtonStep}{\mathcal F,\phi,r_l,r_u}$
+  \State $\alpha\gets\Call{StepSearch}{\D,\eta}$
+  \State add $\alpha\D$ to $(x,u,\mu,\nu,s_l,s_u,\xi_l,\xi_u)$ \Comment{one common step}
+\EndFor
+\State \Return failure: maximum number of iterations reached
+\end{algorithmic}
+\end{algorithm}
+
+\noindent If \fn{RiccatiFactorize} or \fn{RiccatiSolve} reports an error, the method stops and reports a
+failure.
+
+\begin{algorithm}[H]
+\caption{\fn{NewtonStep}: solution of~\eqref{eq:newton}}\label{alg:newton}
+\begin{algorithmic}[1]
+\Require factorization $\mathcal F$; residuals $\phi$; $r_l,r_u$
+\Ensure $\D=(\D x,\D u,\D\mu,\D\nu,\D s_l,\D s_u,\D\xi_l,\D\xi_u)$
+\Statex \textit{BuildLinear}
+\State $\gamma\gets\Theta_l(\res{l}+r_l/\xi_l)+\Theta_u(\res{h}-r_u/\xi_u)$
+\State $\tilde r\gets\res{u}+N\T\gamma$;\quad $\tilde q\gets\res{x}+M\T\gamma$
+\State $(\D x,\D u,\D\mu,\D\nu)\gets\Call{RiccatiSolve}{\mathcal F,\tilde r,\tilde q,\res{b},\res{d}}$
+   \Comment{with $\widetilde R,\widetilde S$}
+\Statex \textit{RecoverStep}
+\State $\D g\gets M\D x+N\D u$
+\State $\D\xi_l\gets-\Theta_l(\D g+\res{l}+r_l/\xi_l)$;\quad $\D s_l\gets\D g+\res{l}+\delta\,\D\xi_l$
+\State $\D\xi_u\gets\Theta_u(\D g+\res{h}-r_u/\xi_u)$;\quad $\D s_u\gets-\D g-\res{h}+\delta\,\D\xi_u$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[H]
+\caption{\fn{StepSearch}: step to the boundary}\label{alg:step}
+\begin{algorithmic}[1]
+\Require step $\D$; fraction $\eta\in(0,1]$; $v=(s_l,s_u,\xi_l,\xi_u)$ over the finite bounds
+\State $\alpha_{\max}\gets\min\bigl(\{-v_i/\D v_i:\D v_i<0\}\cup\{+\infty\}\bigr)$
+\State \Return $\min(1,\eta\,\alpha_{\max})$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Implementation in \texorpdfstring{\code{bocqp}}{bocqp}}
+
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Notes & \code{bocqp}\\
+\midrule
+$K$, $S$ & \code{horizon}, transpose of \code{S} (stored as $n_u\times n_x$)\\
+$\lb,\ \ub$ & \code{lb}, \code{ub}\\
+$\xi=\xi_u-\xi_l$ & \code{ksi}\\
+$\widetilde R,\widetilde S\T,\widetilde Q,\tilde r,\tilde q$ & \code{Rc}, \code{Sc}, \code{Qc}, \code{rc}, \code{qc}\\
+\fn{AugmentQuadratic} & \code{AugmentQuadratic}, with weights $\Theta$ and shift $0$\\
+\fn{RiccatiFactorize}, \fn{RiccatiSolve} & the functions of the same name\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}\setlength{\itemsep}{2pt}
+\item \textbf{Riccati view.} The \code{Riccati} object of the IPM reads \code{Qc}, \code{Rc},
+  \code{Sc}, \code{qc}, \code{rc}, and the residuals $\res{b},\res{d}$ as \code{b}, \code{d},
+  \code{d\_K}. It writes the step, not the iterate.
+\item \textbf{Cost.} Each iteration needs one factorization, cubic in the stage dimensions, and two
+  solves, quadratic in the stage dimensions. Both are linear in $K$. In a batch, the step length, $\sigma$
+  and the convergence test are computed per problem.
+\item \textbf{Inequalities at $k=0$.} Rows that involve only $x_0$ are constants. They should be checked
+  and removed, since they can violate assumption (iii).
+\item \textbf{Scaling.} With \code{ruiz\_iters} $>0$, the method runs on an equilibrated problem; see the
+  notes on the Ruiz equilibration (\code{ruiz\_math.tex}).
+\end{itemize}
+
+\section{Termination}\label{sec:termination}
+
+The residuals $\phi$ are grouped and tested as in the ADMM solver:
+\begin{align*}
+\|(\res{u},\res{x})\|_\infty&\le\epsilon_{\text{abs}}+\epsilon_{\text{rel}}\,c_{\text{dual}},&
+\|(\res{b},\res{d})\|_\infty&\le\epsilon_{\text{abs}}+\epsilon_{\text{rel}}\max(\|x\|_\infty,\|u\|_\infty),\\
+\|(\res{l},\res{h})\|_\infty&\le\epsilon_{\text{abs}}+\epsilon_{\text{rel}}\,c_{\text{ineq}},&
+\taubar&\le\epsilon_{\text{abs}}.
+\end{align*}
+Here $c_{\text{dual}}$ is the largest entry of the Hessian, linear and multiplier terms
+of~\eqref{eq:kktu} and~\eqref{eq:kktx}, and $c_{\text{ineq}}$ the largest entry of $Mx+Nu$, $\lb-n+s_l$ and
+$\ub-n-s_u$ over the finite bounds.
+
+\section{Numerical check}
+
+A prototype of Algorithm~\ref{alg:ipm} in Python was tested on 40 random strictly convex QPs with
+$K=12$, $n_x=5$, $n_u=3$, five inequality rows per stage with some infinite bounds, and
+one equality at every stage $k\ge1$; at one intermediate stage and at $k=K$ this equality involves only
+the state. The table gives the number of problems for which $\max(\|\phi\|_\infty,\taubar)$, evaluated in
+double precision, falls below the tolerance within 30 iterations, without refinement and with one round.
+
+\begin{center}
+\begin{tabular}{@{}llrcc@{}}
+\toprule
+Precision & Tolerance & $\delta$ & No refinement & One round\\
+\midrule
+\code{float64} & $10^{-9}$ & $0$ & 21/40 & 39/40\\
+\code{float64} & $10^{-9}$ & $10^{-8}$ & 40/40 & 40/40\\
+\midrule
+\code{float32} & $10^{-3}$ & $0$ & 0/40 & 21/40\\
+\code{float32} & $10^{-3}$ & $10^{-5}$ & 35/40 & 39/40\\
+\code{float32} & $10^{-3}$ & $10^{-4}$ & 40/40 & 40/40\\
+\code{float32} & $10^{-4}$ & $10^{-4}$ & 39/40 & 39/40\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+On these problems $\delta>0$ is the most effective safeguard, and with $\delta=10^{-8}$ in
+\code{float64} and $\delta=10^{-4}$ in \code{float32} refinement brings no further gain. The
+best $\delta$ depends on the problem scaling.
+
+\begin{thebibliography}{9}\setlength{\itemsep}{2pt}
+\bibitem{vanroye} L.~Vanroye, J.~De~Schutter, W.~Decr\'e. A generalization of the Riccati recursion
+for equality-constrained linear quadratic optimal control. arXiv:2302.14836.
+\bibitem{hpipm} G.~Frison, M.~Diehl. HPIPM: a high-performance quadratic programming framework for
+model predictive control. arXiv:2003.02547.
+\bibitem{mehrotra} S.~Mehrotra. On the implementation of a primal--dual interior point method.
+\emph{SIAM Journal on Optimization}, 2(4):575--601, 1992.
+\end{thebibliography}
+
+\end{document}

@@ -37,7 +37,7 @@ test case runs for `float` and `double`, over the batches of `kCases`:
 | `Admm CPU vs OSQP` | `kSolved`, and `x`, `u` match OSQP on the same problem             |
 | `Admm CPU KKT`     | the KKT conditions of the solution (`x`, `u`, `mu`, `nu`, `ksi`)   |
 | `Admm CUDA ...`    | the same on the GPU; passes with a message when there is no device   |
-| `... ruiz ...`     | the ADMM with equilibration, in good and bad units: the KKT conditions, warm starts, problem data unchanged after success and failure |
+| `... ruiz ...`     | the ADMM and the IPM with equilibration, in good and bad units: the KKT conditions, warm starts, problem data unchanged after success and failure |
 
 - `tests/cases.h`: the problem sizes `kCases`
   (`{n_batch, horizon, n_x, n_u, n_h, n_c, n_h_K, n_h_state}`), the Admm

@@ -1,4 +1,4 @@
-// KKT conditions of the solution stored in an AdmmProblem item
+// KKT conditions of the solution stored in an AdmmProblem or IpmProblem item
 // (x, u and the multipliers mu, nu, ksi), recomputed in double from the problem
 // data, with the Lagrangian of solver_math.tex:
 //
@@ -162,18 +162,18 @@ Kkt ComputeKkt(const Problem<T, false>& p) {
     return out;
 }
 
-// Slack on the solver tolerance: Admm stops on its own residuals
+// Slack on the solver tolerance: Admm and Ipm stop on their own residuals
 // (solver_math.tex), which ComputeKkt measures slightly differently.
 constexpr double kKktSlack = 10.0;
 
 // Every KKT condition of the item that fails at the solver tolerance `tol`
 // (absolute = relative), one per line; empty if all hold. Primal conditions are
 // relative to primal_scale, stationarity to dual_scale, complementarity also to
-// |ksi|. Dynamics and equalities are not exact: Admm relaxes x, u against
-// the previous iterate, starting from the warm start, which need not satisfy
-// them, so their violation decays like |1 - alpha|^iters. The dual signs hold
-// up to rounding: on a side with an infinite bound the z projection does not
-// clip, so the ksi update cancels to zero.
+// |ksi|. Dynamics and equalities are not exact: the solvers only
+// meet them up to the tolerance (in Admm, the violation of the warm start
+// decays like |1 - alpha|^iters). The dual signs hold up to rounding: on a side
+// with an infinite bound the z projection does not clip, so the ksi update
+// cancels to zero.
 template <class T, template <class, bool> class Problem>
 std::string KktViolations(const Problem<T, false>& p, double tol) {
     const Kkt k = ComputeKkt(p);

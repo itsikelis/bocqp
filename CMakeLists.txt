@@ -29,6 +29,7 @@ add_library(
   STATIC
   src/cpu/riccati_cpu.cc
   src/cpu/admm_cpu.cc
+  src/cpu/ipm_cpu.cc
 )
 target_include_directories(bocqp_cpu PUBLIC include PRIVATE src)
 target_link_libraries(bocqp_cpu PRIVATE OpenMP::OpenMP_CXX Eigen3::Eigen)
@@ -46,12 +47,7 @@ if(BOCQP_ENABLE_CUDA)
   endif()
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
-  add_library(
-    bocqp_cuda
-    STATIC
-    src/cuda/riccati_cuda.cu
-    src/cuda/admm_cuda.cu
-  )
+  add_library(bocqp_cuda STATIC src/cuda/riccati_cuda.cu src/cuda/admm_cuda.cu)
   target_include_directories(bocqp_cuda PUBLIC include PRIVATE src)
   set_target_properties(bocqp_cuda PROPERTIES CUDA_STANDARD 17)
   # Without a cap the solver kernels use up to 255 registers, which leaves few
