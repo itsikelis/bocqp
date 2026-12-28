@@ -78,12 +78,14 @@ change. For a CPU-only build pass
 `--config-settings=cmake.define.BOCQP_ENABLE_CUDA=OFF` (or build with plain
 CMake: `-DBOCQP_BUILD_PYTHON=ON -DPython_EXECUTABLE=.venv/bin/python`).
 
-`python/bocqp/solve.py` follows the C++ API: `MakeRiccati` and
-`MakeAdmmProblem` allocate a batch (the factories, with `device` and `dtype` in
+`python/bocqp/solve.py` follows the C++ API: `MakeRiccati`, `MakeAdmmProblem`
+and `MakeIpmProblem` allocate a batch (the factories, with `device` and `dtype` in
 place of the Cpu/Cuda and float/double variants) whose arrays are torch tensors
 viewing the C++ memory; fill them in place and call `RiccatiFactorizeBatched`,
-`RiccatiSolveBatched` or `AdmmBatched`. The structs, the parameters and the
-enums come from the nanobind module (`bindings/`). On CUDA the solves run
+`RiccatiSolveBatched`, `AdmmBatched` or `IpmBatched`. The structs, the parameters and the
+enums come from the nanobind module (`bindings/`). `IpmParameters.abs_tol` and
+`delta` are `None` by default, which means the C++ default for the `dtype` of the
+problem. On CUDA the solves run
 asynchronously on `stream`, by default torch's current stream. As in C++, the equality-constrained recursion
 is used when `n_h > 0` or `n_h_K > 0`.
 
