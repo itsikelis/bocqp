@@ -187,7 +187,7 @@ __global__ void EquilibrateKernel(AdmmParameters<T> params,
                                   AdmmProblemBatched<T> prob) {
     const AdmmProblemItem<T> prob_i = prob.Item(blockIdx.x);
     // AdmmKernel only fills the *_prev buffers and tmp later.
-    Equilibrate(prob_i, params.ruiz_iters,
+    Equilibrate(prob_i, params.ruiz_iters, /*scale_cost=*/false,
                 KktRowNorms<T>{prob_i.x_prev, prob_i.u_prev, prob_i.mu_prev,
                                prob_i.nu_prev, prob_i.nu_K_prev, prob_i.tmp});
     ScaleAdmmProblem(prob_i, ScalingDirection::kScale, threadIdx.x, blockDim.x);

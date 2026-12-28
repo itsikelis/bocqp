@@ -10,6 +10,9 @@ batch item), in `float` or `double`:
 - **ADMM** (`include/bocqp/admm.h`): an OSQP-style ADMM for the LQR with stage
   inequalities `lb <= M x + N u + n <= ub`, which solves the inner LQR with
   the Riccati recursion at each iteration.
+- **IPM** (`include/bocqp/ipm.h`): a primal-dual interior-point method for the
+  same problem, with Mehrotra's predictor-corrector. It needs few iterations,
+  each with a new Riccati factorization.
 
 Each batch item is the QP
 
@@ -19,13 +22,13 @@ min  sum_{k<H} 1/2 x_k^T Q_k x_k + u_k^T S_k x_k + 1/2 u_k^T R_k u_k + q_k^T x_k
 s.t. x_0 = 0,  x_{k+1} = A_k x_k + B_k u_k + b_k
      C_k x_k + D_k u_k + d_k = 0                    (optional, n_h rows)
      C_K x_H + d_K = 0                              (optional, n_h_K rows)
-     lb_k <= M_k x_k + N_k u_k + n_k <= ub_k        (ADMM; n_c rows; terminal stage: M only)
+     lb_k <= M_k x_k + N_k u_k + n_k <= ub_k        (ADMM, IPM; n_c rows; terminal stage: M only)
 ```
 
-The ADMM returns the primal solution `x`, `u` together with the
+The ADMM and the IPM return the primal solution `x`, `u` together with the
 multipliers `mu` (dynamics), `nu`, `nu_K` (equalities) and `ksi` (inequalities), plus
 per-item status, iteration count and residuals. The algorithms are derived in
-`docs/solver_math.tex`.
+`docs/solver_math.tex` and `docs/ipm_riccati_math.tex`.
 
 ## Requirements
 
@@ -77,17 +80,22 @@ solve. The Riccati solver follows the same pattern (`MakeRiccatiCpu`,
 `RiccatiFactorizeBatch`, `RiccatiSolveBatch`). The factorization only reads the
 matrices, so it can be followed by any number of solves with other vectors.
 
+The IPM also follows it (`MakeIpmCpu`, `MakeIpmCuda`, `Ipm`), with the problem
+fields of the ADMM. Two things differ: the solution fields are only read on
+entry with `IpmParameters::warm_start`, and every inequality needs `lb < ub`, so
+write a row with equal bounds as an equality.
+
 If states, controls or constraint rows have very different sizes, set
 `params.ruiz_iters = 10`. The ADMM then solves a problem scaled by Ruiz
 equilibration; the tolerances and the solution stay in the original units. The
 problem data are scaled in place and restored exactly before the solve ends, so
-they must not be read while it runs. `IpmParameters` (`include/bocqp/ipm.h`) has
-the same field, with 3 as a good value. See `docs/ruiz_math.tex`.
+they must not be read while it runs. `IpmParameters` has the same field, with 3
+as a good value. See `docs/ruiz_math.tex`.
 
 The recursion needs a cost that is positive semidefinite in `(x, u)`, positive
 definite in the controls the equalities leave free, and linearly independent
 equalities. `Riccati::status` tells per item what went wrong, if anything; the
-ADMM reports `kFailed`. As `x_0 = 0` is fixed, equalities on the state
+ADMM and the IPM report `kFailed`. As `x_0 = 0` is fixed, equalities on the state
 alone at `k = 0` can only hold with `d_0 = 0`.
 
 The examples solve batches of double integrators with input and velocity
@@ -137,7 +145,8 @@ src/cuda/        CUDA backend
 bindings/        nanobind module; python/bocqp is the Python package around it
 examples/        C++, CUDA and Python examples
 tests/           doctest suite
-docs/            derivation of the algorithms (solver_math.tex, ruiz_math.tex)
+docs/            derivation of the algorithms (solver_math.tex,
+                 ipm_riccati_math.tex, ruiz_math.tex)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and code style.

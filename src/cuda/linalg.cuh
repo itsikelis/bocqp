@@ -230,22 +230,35 @@ __device__ int PivotedQr(T* A, int m, int n, T rank_tol, T* Q, int* perm, T* W,
     return rank;
 }
 
-// Max of v over the block; every thread gets the result. blockDim.x must be a
-// multiple of 32.
+// op over the values v of the block, for a commutative op; every thread gets
+// the same result, also with rounding. blockDim.x must be a multiple of 32.
+template <class T, class Op>
+__device__ T BlockReduce(T v, Op op) {
+    __shared__ T warp_value[32];
+    for (int o = 16; o > 0; o >>= 1)
+        v = op(v, __shfl_xor_sync(0xffffffffu, v, o));
+    __syncthreads();  // warp_value may still be read by a previous call
+    if ((threadIdx.x & 31) == 0) warp_value[threadIdx.x >> 5] = v;
+    __syncthreads();
+    T r = warp_value[0];
+    for (int w = 1; w < static_cast<int>(blockDim.x >> 5); ++w)
+        r = op(r, warp_value[w]);
+    return r;
+}
+
 template <class T>
 __device__ T BlockMax(T v) {
-    __shared__ T warp_max[32];
-    for (int o = 16; o > 0; o >>= 1) {
-        const T other = __shfl_xor_sync(0xffffffffu, v, o);
-        v = other > v ? other : v;
-    }
-    __syncthreads();  // warp_max may still be read by a previous call
-    if ((threadIdx.x & 31) == 0) warp_max[threadIdx.x >> 5] = v;
-    __syncthreads();
-    T r = warp_max[0];
-    for (int w = 1; w < static_cast<int>(blockDim.x >> 5); ++w)
-        r = warp_max[w] > r ? warp_max[w] : r;
-    return r;
+    return BlockReduce(v, [](T a, T b) { return b > a ? b : a; });
+}
+
+template <class T>
+__device__ T BlockMin(T v) {
+    return BlockReduce(v, [](T a, T b) { return b < a ? b : a; });
+}
+
+template <class T>
+__device__ T BlockSum(T v) {
+    return BlockReduce(v, [](T a, T b) { return a + b; });
 }
 
 }  // namespace la

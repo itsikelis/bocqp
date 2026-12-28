@@ -4,13 +4,12 @@
 // The tests pass with a message when no CUDA device is available.
 #include <algorithm>
 #include <cstddef>
-#include <stdexcept>
-#include <string>
 #include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
 
+#include "tests/cuda_helpers.h"
 #include "tests/random_problem.h"
 #include "tests/riccati_helpers.h"
 #include "tests/solve_osqp.h"
@@ -18,19 +17,6 @@
 namespace bocqp {
 namespace test {
 namespace {
-
-bool HaveCudaDevice() {
-    int count = 0;
-    if (cudaGetDeviceCount(&count) == cudaSuccess && count > 0) return true;
-    MESSAGE("no CUDA device, skipped");
-    return false;
-}
-
-void CudaCheck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess)
-        throw std::runtime_error(std::string(what) + ": " +
-                                 cudaGetErrorString(e));
-}
 
 // Device copy of a host problem.
 template <class T>

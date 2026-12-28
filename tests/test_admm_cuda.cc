@@ -2,9 +2,7 @@
 // backend is driven through its host API (MakeAdmmCuda, Admm with a stream,
 // cudaMemcpy). OSQP solves the host copy of the same seed's batch. The test
 // passes with a message when no CUDA device is available.
-#include <algorithm>
 #include <cstdint>
-#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -13,6 +11,7 @@
 
 #include "tests/admm_helpers.h"
 #include "tests/cases.h"
+#include "tests/cuda_helpers.h"
 #include "tests/kkt.h"
 #include "tests/random_problem.h"
 #include "tests/scaling_helpers.h"
@@ -22,43 +21,12 @@ namespace bocqp {
 namespace test {
 namespace {
 
-bool HaveCudaDevice() {
-    int count = 0;
-    return cudaGetDeviceCount(&count) == cudaSuccess && count > 0;
-}
-
-void CudaCheck(cudaError_t e, const char* what) {
-    if (e != cudaSuccess)
-        throw std::runtime_error(std::string(what) + ": " +
-                                 cudaGetErrorString(e));
-}
-
 // Host copy of `size` elements of device memory.
 template <class U>
 std::vector<U> Download(const U* device, size_t size) {
     std::vector<U> host(size);
-    CudaCheck(cudaMemcpy(host.data(), device, size * sizeof(U),
-                         cudaMemcpyDeviceToHost),
-              "cudaMemcpy");
+    CopyToHost(host.data(), device, size);
     return host;
-}
-
-// Copies `size` elements of device memory into host memory.
-template <class U>
-void CopyToHost(U* host, const U* device, size_t size) {
-    if (size == 0) return;
-    CudaCheck(
-        cudaMemcpy(host, device, size * sizeof(U), cudaMemcpyDeviceToHost),
-        "cudaMemcpy");
-}
-
-// Copies `size` elements of host memory into device memory.
-template <class U>
-void CopyToDevice(U* device, const U* host, size_t size) {
-    if (size == 0) return;
-    CudaCheck(
-        cudaMemcpy(device, host, size * sizeof(U), cudaMemcpyHostToDevice),
-        "cudaMemcpy");
 }
 
 // Copies the solution, r_prim_eq and the status of a device problem into a host
@@ -78,10 +46,7 @@ void DownloadSolution(const AdmmProblemBatched<T>& host,
 }
 
 TEST_CASE_TEMPLATE("Admm CUDA vs OSQP", T, float, double) {
-    if (!HaveCudaDevice()) {
-        MESSAGE("no CUDA device, skipped");
-        return;
-    }
+    if (!HaveCudaDevice()) return;
     for (size_t c = 0; c < kCases.size(); ++c) {
         const ProblemDims& dims = kCases[c];
         INFO(dims.ToString());
@@ -118,10 +83,7 @@ TEST_CASE_TEMPLATE("Admm CUDA vs OSQP", T, float, double) {
 // As "Admm CPU KKT": the GPU solution (x, u, mu, nu, ksi, status) is copied
 // into a host problem built from the same seed and checked there.
 TEST_CASE_TEMPLATE("Admm CUDA KKT", T, float, double) {
-    if (!HaveCudaDevice()) {
-        MESSAGE("no CUDA device, skipped");
-        return;
-    }
+    if (!HaveCudaDevice()) return;
     for (size_t c = 0; c < kCases.size(); ++c) {
         const ProblemDims& dims = kCases[c];
         INFO(dims.ToString());
@@ -153,10 +115,7 @@ TEST_CASE_TEMPLATE("Admm CUDA KKT", T, float, double) {
 
 // As the CPU test of the same name.
 TEST_CASE_TEMPLATE("Admm CUDA infeasible start", T, float, double) {
-    if (!HaveCudaDevice()) {
-        MESSAGE("no CUDA device, skipped");
-        return;
-    }
+    if (!HaveCudaDevice()) return;
     for (size_t c = 0; c < kCases.size(); ++c) {
         INFO(kCases[c].ToString());
         const AdmmParameters<T> params = LooseParameters<T>();
@@ -183,10 +142,7 @@ TEST_CASE_TEMPLATE("Admm CUDA infeasible start", T, float, double) {
 
 // As the CPU test of the same name.
 TEST_CASE_TEMPLATE("Admm CUDA riccati_gamma", T, float, double) {
-    if (!HaveCudaDevice()) {
-        MESSAGE("no CUDA device, skipped");
-        return;
-    }
+    if (!HaveCudaDevice()) return;
     for (size_t c = 0; c < kCases.size(); ++c) {
         INFO(kCases[c].ToString());
         AdmmParameters<T> params = TestParameters<T>();
@@ -215,31 +171,9 @@ void DownloadProblem(AdmmProblemBatched<T> host, AdmmProblemBatched<T> prob) {
     });
 }
 
-// The scales of both backends must agree up to one rounding step.
-template <class T>
-void CheckSameScales(AdmmProblemBatched<T> a, AdmmProblemBatched<T> b) {
-    std::vector<T> v[2];
-    auto collect = [](AdmmProblemBatched<T>* p, std::vector<T>* out) {
-        ForEachScalingArray(p->scaling, p->n_batch, p->horizon, p->n_x, p->n_u,
-                            p->n_c, p->n_h, p->n_h_K,
-                            [out](const T* ptr, size_t n) {
-                                out->insert(out->end(), ptr, ptr + n);
-                            });
-    };
-    collect(&a, &v[0]);
-    collect(&b, &v[1]);
-    T ratio = T(1);
-    for (size_t j = 0; j < v[0].size(); ++j)
-        ratio = std::max({ratio, v[0][j] / v[1][j], v[1][j] / v[0][j]});
-    CHECK_LE(ratio, T(2));
-}
-
 // As the CPU test of the same name.
 TEST_CASE_TEMPLATE("Admm CUDA ruiz", T, float, double) {
-    if (!HaveCudaDevice()) {
-        MESSAGE("no CUDA device, skipped");
-        return;
-    }
+    if (!HaveCudaDevice()) return;
     for (size_t c = 0; c < kCases.size(); ++c) {
         for (const double units : {1.0, BadUnits(c)}) {
             INFO(kCases[c].ToString() << " units " << units);
@@ -270,10 +204,7 @@ TEST_CASE_TEMPLATE("Admm CUDA ruiz", T, float, double) {
 
 // As the CPU test of the same name.
 TEST_CASE_TEMPLATE("Admm CUDA ruiz restores the data", T, float, double) {
-    if (!HaveCudaDevice()) {
-        MESSAGE("no CUDA device, skipped");
-        return;
-    }
+    if (!HaveCudaDevice()) return;
     AdmmProblemBatched<T> host =
         MakeRandomAdmmCpu<T>(kCases[7], /*seed=*/7, /*units=*/100.0);
     BreakItems(host);

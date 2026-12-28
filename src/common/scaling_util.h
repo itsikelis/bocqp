@@ -12,7 +12,9 @@
 #include <cstddef>
 
 #include "bocqp/admm.h"
+#include "bocqp/ipm.h"
 #include "bocqp/scaling.h"
+#include "common/ipm_util.h"
 #include "common/math_util.h"
 
 namespace bocqp {
@@ -197,6 +199,41 @@ BOCQP_HD void UpdateScales(const Problem<T, false>& prob,
     }
 }
 
+// Sum of the column norms of the scaled cost matrix and largest entry of the
+// scaled linear cost, without the cost scale.
+template <class T>
+struct CostNorms {
+    T sum, linear;
+};
+
+template <class T, template <class, bool> class Problem>
+BOCQP_HD CostNorms<T> ComputeCostNorms(const Problem<T, false>& prob, int begin,
+                                       int stride) {
+    const int horizon = prob.horizon, n_x = prob.n_x, n_u = prob.n_u;
+    const QpScaling<T>& s = prob.scaling;
+    CostNorms<T> norms{T(0), T(0)};
+    auto max_linear = [&norms](T v) {
+        norms.linear = v > norms.linear ? v : norms.linear;
+    };
+    for (int idx = n_x + begin; idx < (horizon + 1) * n_x; idx += stride) {
+        norms.sum += CostNormX(prob, idx / n_x, idx % n_x);
+        max_linear(Abs(prob.q[idx]) * s.x[idx]);
+    }
+    for (int idx = begin; idx < horizon * n_u; idx += stride) {
+        norms.sum += CostNormU(prob, idx / n_u, idx % n_u);
+        max_linear(Abs(prob.r[idx]) * s.u[idx]);
+    }
+    return norms;
+}
+
+// Cost scale (10) from the norms over all entries.
+template <class T, template <class, bool> class Problem>
+BOCQP_HD T CostScale(const Problem<T, false>& prob, const CostNorms<T>& norms) {
+    const T n_columns = Max(T(1), T(prob.horizon) * T(prob.n_x + prob.n_u));
+    const T norm = Max(norms.sum / n_columns, norms.linear);
+    return IsScalable(norm) ? T(1) / norm : T(1);
+}
+
 // Limits of the exponents of the scales. A product of the scales of a row, a
 // column and the cost is then at most 2^70, far from overflow in float.
 constexpr int kMaxScaleExponent = 20;
@@ -358,6 +395,26 @@ BOCQP_HD void ScaleAdmmProblem(const AdmmProblem<T, false>& prob,
     if (dir == ScalingDirection::kScale) return;
     for (int idx = begin; idx < n_rows; idx += stride)
         prob.rho[idx] *= c[idx] * c[idx];
+}
+
+// ScaleProblem and the variables that only the IPM has. Reads prob.sides.
+template <class T>
+BOCQP_HD void ScaleIpmProblem(const IpmProblem<T, false>& prob,
+                              ScalingDirection dir, int begin, int stride) {
+    const int n_rows = (prob.horizon + 1) * prob.n_c;
+    const T* c = prob.scaling.c;
+    const T cost = *prob.scaling.cost;
+    ScaleProblem(prob, dir, begin, stride);
+    ScaleVector(prob.s_l, n_rows, T(1), c, dir, begin, stride);
+    ScaleVector(prob.s_u, n_rows, T(1), c, dir, begin, stride);
+    ScaleVectorInv(prob.ksi_l, n_rows, cost, c, dir, begin, stride);
+    ScaleVectorInv(prob.ksi_u, n_rows, cost, c, dir, begin, stride);
+    if (dir == ScalingDirection::kScale) return;
+    // Bounds that are not in use have s = 1 in both problems.
+    for (int idx = begin; idx < n_rows; idx += stride) {
+        if (!(prob.sides[idx] & kLowerSide)) prob.s_l[idx] = T(1);
+        if (!(prob.sides[idx] & kUpperSide)) prob.s_u[idx] = T(1);
+    }
 }
 
 }  // namespace bocqp

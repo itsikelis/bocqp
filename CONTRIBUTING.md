@@ -36,7 +36,8 @@ test case runs for `float` and `double`, over the batches of `kCases`:
 | `Riccati ...`      | the KKT conditions for every kind of equality, reuse of the factors, semidefinite costs, failure statuses, CPU and GPU agreement |
 | `Admm CPU vs OSQP` | `kSolved`, and `x`, `u` match OSQP on the same problem             |
 | `Admm CPU KKT`     | the KKT conditions of the solution (`x`, `u`, `mu`, `nu`, `ksi`)   |
-| `Admm CUDA ...`    | the same on the GPU; passes with a message when there is no device   |
+| `Ipm CPU ...`      | the same for the IPM, the default parameters, problems without finite bounds, constant rows at `k = 0`, rows with `lb == ub`, warm starts, failed factorizations |
+| `... CUDA ...`     | the same on the GPU; passes with a message when there is no device   |
 | `... ruiz ...`     | the ADMM and the IPM with equilibration, in good and bad units: the KKT conditions, warm starts, problem data unchanged after success and failure |
 
 - `tests/cases.h`: the problem sizes `kCases`
@@ -50,6 +51,8 @@ test case runs for `float` and `double`, over the batches of `kCases`:
 - `tests/riccati_helpers.h`: the problem sizes `kRiccatiCases`, the KKT check and
   the failure cases of the Riccati tests.
 - `tests/scaling_helpers.h`: the checks of the equilibration.
+- `tests/ipm_helpers.h`: the checks and special problems of the IPM tests.
+- `tests/cuda_helpers.h`: device check and copies for the CUDA tests.
 - `tests/solve_osqp.h`: the same QP, solved per item with OSQP.
 - `tests/kkt.h`: the KKT conditions recomputed from the problem data. Items
   that did not reach `kSolved` are reported, not checked.

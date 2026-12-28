@@ -76,6 +76,26 @@ void BreakItems(const Problem<T, true>& prob) {
     prob.Item(2).M[prob.n_c * prob.n_x] = std::numeric_limits<T>::quiet_NaN();
 }
 
+// The scales of two solves of the same batch, on the CPU and on the GPU, must
+// agree up to one rounding step.
+template <class T, template <class, bool> class Problem>
+void CheckSameScales(const Problem<T, true>& a, const Problem<T, true>& b) {
+    std::vector<T> v[2];
+    auto collect = [](const Problem<T, true>& p, std::vector<T>* out) {
+        QpScaling<T> scaling = p.scaling;
+        ForEachScalingArray(scaling, p.n_batch, p.horizon, p.n_x, p.n_u, p.n_c,
+                            p.n_h, p.n_h_K, [out](const T* ptr, size_t n) {
+                                out->insert(out->end(), ptr, ptr + n);
+                            });
+    };
+    collect(a, &v[0]);
+    collect(b, &v[1]);
+    T ratio = T(1);
+    for (size_t j = 0; j < v[0].size(); ++j)
+        ratio = std::max({ratio, v[0][j] / v[1][j], v[1][j] / v[0][j]});
+    CHECK_LE(ratio, T(2));
+}
+
 // The norms of the scaled equality and inequality rows must be close to 1. The
 // scales are powers of two, which moves the norms by up to a factor of 2.
 template <class T, template <class, bool> class Problem>

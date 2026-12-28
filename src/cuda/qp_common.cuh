@@ -106,15 +106,18 @@ __device__ void ConstraintEval(const Problem<T, false>& prob, const T* x,
 // (no S, A, C terms but C_K^T nu_K at the terminal stage; x_0 is fixed so its
 // rows are left out). The caller adds the residuals of the inequalities
 // (prim_ineq, scale_prim_ineq, gap; 0 here) from w = M x + N u [horizon+1,
-// n_c], which is written last and may alias v.ksi. The residuals and scales are
-// those of the original problem (docs/ruiz_math.tex, (12)); prob.scaling is
-// only read if `scaled`, as this takes measurable time. Of `prob`, only the
-// matrices, the dimensions and the scaling are used.
-template <class T, template <class, bool> class Problem>
+// n_c], which is written last and may alias v.ksi. With `write`, the rows
+// are also written to `out`, including the stationarity in x_0, which is left
+// out of the norms. The residuals and scales are those of the original problem
+// (docs/ruiz_math.tex, (12)), the rows in `out` those of the scaled one;
+// prob.scaling is only read if `scaled`, as this takes measurable time. Of
+// `prob`, only the matrices, the dimensions and the scaling are used.
+template <bool write = false, class T, template <class, bool> class Problem>
 __device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
                                            const KktPoint<T>& v,
                                            const KktOffsets<T>& c, T* w,
-                                           bool scaled) {
+                                           bool scaled,
+                                           const KktRows<T>& out = {}) {
     const int horizon = prob.horizon;
     const int n_x = prob.n_x;
     const int n_u = prob.n_u;
@@ -149,7 +152,7 @@ __device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
             const int a = col;
             scale = scaled ? s.x[k * n_x + a] : T(1);
             vmax = fmax(vmax, NanToInf(fabs(x[k * n_x + a]) * scale));
-            if (k == 0) continue;
+            if (k == 0 && !write) continue;
             for (int j = 0; j < n_x; ++j)
                 hx += prob.Q[k * sz_xx + a * n_x + j] * x[k * n_x + j];
             lin = c.q[k * n_x + a];
@@ -189,9 +192,16 @@ __device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
                     ay += prob.D[k * sz_hu + j * n_u + a] * nu[k * n_h + j];
             }
         }
+        const T e = hx + lin + ay;
+        if (write) {
+            if (col < n_x)
+                out.x[k * n_x + col] = e;
+            else
+                out.u[k * n_u + col - n_x] = e;
+            if (k == 0 && col < n_x) continue;
+        }
         const T f = scaled ? T(1) / (cost * scale) : T(1);
-        const T res = fabs(hx + lin + ay) * f;
-        rmax = fmax(rmax, NanToInf(res));
+        rmax = fmax(rmax, NanToInf(fabs(e) * f));
         nmax = fmax(nmax, f * fmax(fabs(hx), fmax(fabs(lin), fabs(ay))));
     }
 
@@ -207,6 +217,7 @@ __device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
         T e = dyn ? c.b[i] - x[i + n_x] : c.d[i];
         for (int j = 0; j < n_x; ++j) e += Lx[j] * x[k * n_x + j];
         for (int j = 0; j < n_u; ++j) e += Lu[j] * u[k * n_u + j];
+        if (write) (dyn ? out.b : out.d)[i] = e;
         T f = T(1);
         if (scaled) f = dyn ? s.x[i + n_x] : T(1) / s.h[i];
         emax = fmax(emax, NanToInf(fabs(e) * f));
@@ -215,6 +226,7 @@ __device__ Residuals<T> CalculateResiduals(const Problem<T, false>& prob,
         T e = c.d_K[idx];
         for (int j = 0; j < n_x; ++j)
             e += prob.C_K[idx * n_x + j] * x[horizon * n_x + j];
+        if (write) out.d_K[idx] = e;
         const T f = scaled ? T(1) / s.h_K[idx] : T(1);
         emax = fmax(emax, NanToInf(fabs(e) * f));
     }

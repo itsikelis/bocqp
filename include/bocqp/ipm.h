@@ -134,9 +134,9 @@ struct IpmStep {
     }
 };
 
-// QP problem plus the IPM state. Build it with MakeIpmCpu, which checks the
-// dimensions and sizes every array, and don't change the dimensions afterwards:
-// Ipm does not re-check them.
+// QP problem plus the IPM state. Build it with MakeIpmCpu / MakeIpmCuda, which
+// check the dimensions and size every array, and don't change the dimensions
+// afterwards: Ipm does not re-check them.
 template <class T, bool is_batched = true>
 struct IpmProblem {
     size_t n_batch;
@@ -468,6 +468,23 @@ IpmProblemBatched<T> MakeIpmCpu(size_t n_batch, size_t horizon, size_t n_x,
 // Frees the arrays of an object from MakeIpmCpu and sets them to nullptr.
 template <class T>
 void FreeIpmCpu(IpmProblemBatched<T>& p);
+
+#ifdef BOCQP_HAVE_CUDA
+// Device pointers, asynchronous on `stream` (nullptr = default stream); no
+// default argument, as for Riccati.
+template <class T>
+void Ipm(const IpmParameters<T>&, const IpmProblemBatched<T>&,
+         cudaStream_t stream);
+
+// As MakeIpmCpu / FreeIpmCpu, in device memory: the problem fields are filled
+// with cudaMemcpy.
+template <class T>
+IpmProblemBatched<T> MakeIpmCuda(size_t n_batch, size_t horizon, size_t n_x,
+                                 size_t n_u, size_t n_c, size_t n_h = 0,
+                                 size_t n_h_K = 0);
+template <class T>
+void FreeIpmCuda(IpmProblemBatched<T>& p);
+#endif
 
 }  // namespace bocqp
 

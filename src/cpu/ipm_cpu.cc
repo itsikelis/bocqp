@@ -88,25 +88,6 @@ int Initialize(const IpmParameters<T>& params, const IpmProblemItem<T>& prob) {
     return n_active;
 }
 
-// ScaleProblem and the variables that only the IPM has.
-template <class T>
-void ScaleIpmProblem(const IpmProblemItem<T>& prob, ScalingDirection dir) {
-    const int n_rows = NumRows(prob);
-    const T* c = prob.scaling.c;
-    const T cost = *prob.scaling.cost;
-    ScaleProblem(prob, dir, 0, 1);
-    ScaleVector(prob.s_l, n_rows, T(1), c, dir, 0, 1);
-    ScaleVector(prob.s_u, n_rows, T(1), c, dir, 0, 1);
-    ScaleVectorInv(prob.ksi_l, n_rows, cost, c, dir, 0, 1);
-    ScaleVectorInv(prob.ksi_u, n_rows, cost, c, dir, 0, 1);
-    if (dir == ScalingDirection::kScale) return;
-    // Bounds that are not in use have s = 1 in both problems.
-    for (int idx = 0; idx < n_rows; ++idx) {
-        if (!(prob.sides[idx] & kLowerSide)) prob.s_l[idx] = T(1);
-        if (!(prob.sides[idx] & kUpperSide)) prob.s_u[idx] = T(1);
-    }
-}
-
 // Mean (5) of multiplier * slack after a step of length alpha.
 template <class T>
 T Gap(const IpmProblemItem<T>& prob, const IpmStep<T>& step, T alpha,
@@ -401,7 +382,7 @@ void Run(const IpmParameters<T>& params, const IpmProblemBatched<T>& prob) {
         Equilibrate(prob_i, params.ruiz_iters, params.scale_cost,
                     KktRowNorms<T>{res.x, res.u, res.b, res.d, res.d_K, res.l});
         if (params.ruiz_iters > 0)
-            ScaleIpmProblem(prob_i, ScalingDirection::kScale);
+            ScaleIpmProblem(prob_i, ScalingDirection::kScale, 0, 1);
         const int n_active = Initialize(params, prob_i);
 
         IpmStatus status = IpmStatus::kRunning;
@@ -427,7 +408,7 @@ void Run(const IpmParameters<T>& params, const IpmProblemBatched<T>& prob) {
         }
 
         if (params.ruiz_iters > 0)
-            ScaleIpmProblem(prob_i, ScalingDirection::kUnscale);
+            ScaleIpmProblem(prob_i, ScalingDirection::kUnscale, 0, 1);
         *prob_i.iters = it;
         *prob_i.status = static_cast<int32_t>(status);
         *prob_i.r_dual = norms.dual;
